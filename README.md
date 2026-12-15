@@ -47,3 +47,34 @@ quickbite/
 ## Tech stack
 
 Python 3.11 · FastAPI · Azure Functions (Python) · Docker · Azure SDK for Python
+
+## Run locally
+
+### Prerequisites
+- Docker Desktop (with WSL 2 on Windows)
+- Python 3.11
+- Azure Functions Core Tools v4
+
+### 1. Start the local Azure services
+
+```powershell
+cd infra
+copy .env.example .env   # then set your own SQL password in .env
+docker compose up -d
+```
+
+This starts:
+
+| Container | Emulates | URL |
+|---|---|---|
+| `servicebus-emulator` | Azure Service Bus | `sb://localhost` (AMQP 5672), health: http://localhost:5300/health |
+| `mssql` | SQL Server (backend for the Service Bus emulator) | — |
+| `cosmosdb-emulator` | Azure Cosmos DB (NoSQL API) | http://localhost:8081, Data Explorer: http://localhost:1234 |
+| `azurite` | Azure Storage (for Functions) | http://localhost:10000 |
+
+Service Bus entities are defined in [`infra/servicebus-config.json`](infra/servicebus-config.json): one topic per restaurant, each with a `drivers` and an `archive` subscription.
+
+### Stop the services
+
+```powershell
+docker compose down
