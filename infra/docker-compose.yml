@@ -46,3 +46,17 @@ services:
       - "10000:10000" # Blob
       - "10001:10001" # Queue
       - "10002:10002" # Table
+
+
+      # QuickBite Order API (FastAPI) - same image would run on Azure Container Apps
+  order-api:
+    container_name: order-api
+    build: ../order-api
+    ports:
+      - "8000:8000"
+    environment:
+      SERVICEBUS_CONNECTION_STRING: "Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
+    depends_on:
+      - servicebus
+      
+        
