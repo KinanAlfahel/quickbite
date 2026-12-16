@@ -4,9 +4,9 @@ import json
 import os
 import re
 import secrets
-from contextlib import asynccontextmanager
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 
 from azure.cosmos import CosmosClient, PartitionKey
 from azure.cosmos.exceptions import CosmosResourceExistsError
@@ -43,7 +43,7 @@ servicebus_client = None
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def clean(item):
@@ -278,7 +278,7 @@ def parse_time(value):
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def with_live_status(order: dict) -> dict:
@@ -286,7 +286,7 @@ def with_live_status(order: dict) -> dict:
     order = clean(order)
     if order.get("status") == "placed":
         created = parse_time(order.get("created_at"))
-        expired = created is not None and datetime.now(timezone.utc) - created > ORDER_TTL
+        expired = created is not None and datetime.now(UTC) - created > ORDER_TTL
         order["status"] = "expired" if expired else "waiting"
     return order
 

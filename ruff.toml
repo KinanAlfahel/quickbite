@@ -1,0 +1,8 @@
+# Ruff linter settings for QuickBite (used on your PC and in GitHub Actions)
+target-version = "py311"
+line-length = 120
+
+[lint]
+# E4/E7/E9 = real syntax & statement errors, F = bugs (undefined names, unused imports),
+# W = whitespace warnings, I = sorted imports
+select = ["E4", "E7", "E9", "F", "W", "I"]

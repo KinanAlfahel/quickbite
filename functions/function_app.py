@@ -1,7 +1,7 @@
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import azure.functions as func
 from azure.cosmos import CosmosClient, PartitionKey
@@ -42,7 +42,7 @@ def archive_orders(msg: func.ServiceBusMessage):
     document = {
         **order,
         "id": order["order_id"],
-        "archived_at": datetime.now(timezone.utc).isoformat(),
+        "archived_at": datetime.now(UTC).isoformat(),
     }
 
     try:

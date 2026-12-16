@@ -3,7 +3,7 @@
 import json
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated
 
 from azure.cosmos import CosmosClient, PartitionKey
@@ -53,7 +53,7 @@ class DriverRestaurants(BaseModel):
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def clean(item: dict) -> dict:

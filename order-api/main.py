@@ -3,7 +3,7 @@
 import os
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
 from azure.servicebus.exceptions import MessagingEntityNotFoundError
@@ -62,7 +62,7 @@ def place_order(request: OrderRequest):
         **request.model_dump(),
         order_id=str(uuid.uuid4()),
         status="placed",
-        created_at=datetime.now(timezone.utc).isoformat(),
+        created_at=datetime.now(UTC).isoformat(),
     )
     message = ServiceBusMessage(
         order.model_dump_json(),
