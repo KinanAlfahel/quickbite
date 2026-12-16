@@ -1,5 +1,10 @@
 # 🍔 QuickBite — Event-Driven Food Delivery Platform on Azure Services
 
+[![CI](https://github.com/KinanAlfahel/quickbite/actions/workflows/ci.yml/badge.svg)](https://github.com/KinanAlfahel/quickbite/actions/workflows/ci.yml)
+![Unit tests](https://img.shields.io/badge/unit%20tests-51-brightgreen)
+![Python](https://img.shields.io/badge/python-3.11-blue)
+![License](https://img.shields.io/badge/license-MIT-lightgrey)
+
 QuickBite is a food-delivery platform built to practise **Azure messaging and serverless patterns** end to end, with a **React Native mobile app** as its interface.
 
 Customers place orders, every order is published to **Azure Service Bus**, an **Azure Function** archives it to **Cosmos DB**, drivers compete to accept it, and managers handle restaurants, drivers, orders and reports from a PIN-protected management screen.
@@ -97,7 +102,8 @@ quickbite/
 
 ## 🛠️ Tech stack
 
-Python 3.11 · FastAPI · Uvicorn · azure-servicebus · azure-cosmos · Azure Functions Python v2 · Docker Compose · React Native · Expo · expo-print
+Python 3.11 · FastAPI · Uvicorn · azure-servicebus · azure-cosmos · Azure Functions Python v2 · Docker Compose · React Native · Expo · expo-print · pytest · Ruff · GitHub Actions
+
 
 ## ▶️ Run locally
 
@@ -181,7 +187,30 @@ docker compose down
 | GET / POST | `/admin/drivers` | List / add drivers |
 | GET | `/admin/orders` | Orders, filtered by `restaurant`, `status`, `driver_id` |
 | GET | `/admin/reports/summary` | Totals, acceptance rate, per restaurant, per driver, top items |
+## 🧪 Tests & CI
 
+**51 unit tests** run on every push with **GitHub Actions**. They use fake Service Bus and Cosmos DB objects, so no Docker is needed.
+
+| Service | Tests | What they prove |
+|---|---|---|
+| Order API | 12 | Orders go to the right topic with the right metadata; new restaurants work once their topic exists; unknown → 404; bad input → 422; Service Bus down → 503 |
+| Driver API | 12 | Peek doesn't remove messages; **first driver wins**; completed messages disappear; a Cosmos failure **abandons** the message back to other drivers; non-live topics are skipped |
+| Management API | 21 | PIN protection; new restaurants are written to the Service Bus config with auto-forwarding and become active after restart; drivers; order statuses (waiting / accepted / expired); report figures |
+| Function | 6 | Archiving; **never overwrites** an accepted order; idempotent on redelivery; broken messages raise so Service Bus retries and dead-letters them; one reused Cosmos connection |
+
+**The CI pipeline** (`.github/workflows/ci.yml`), for each push:
+- **Ruff** lint for all Python code (rules in `ruff.toml`)
+- Import checks and **pytest** for the 3 APIs and the Function
+- **Docker image builds** for the 3 APIs
+- **Expo bundle** of the mobile app (catches broken imports and syntax errors)
+
+**Run the tests locally** (example for the Order API):
+```powershell
+cd order-api
+.venv\Scripts\activate
+pip install -r requirements-dev.txt
+python -m pytest -v
+```
 ## 🔐 Security
 
 - `infra/.env` and `functions/local.settings.json` are **never committed**. Only the `*.example` files are in the repo. The keys in them are the public, well-known **emulator** keys.
@@ -189,7 +218,6 @@ docker compose down
 
 ## 🗺️ Roadmap
 
-- Automated tests (pytest) and GitHub Actions CI
 - Replace the PIN with **Microsoft Entra ID** sign-in, and keep secrets in **Azure Key Vault** with **Managed Identity**
 - Infrastructure as Code (Bicep), including KEDA autoscaling on Azure Container Apps
 - OpenTelemetry tracing across all services
