@@ -1,0 +1,362 @@
+"""QuickBite Management API: admin features (restaurants, drivers, orders, reports)."""
+
+import json
+import os
+import re
+import secrets
+from contextlib import asynccontextmanager
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+from azure.cosmos import CosmosClient, PartitionKey
+from azure.cosmos.exceptions import CosmosResourceExistsError
+from azure.servicebus import ServiceBusClient
+from azure.servicebus.exceptions import ServiceBusError
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from pydantic import BaseModel, Field
+
+# ---------- Settings (from environment variables, with local defaults) ----------
+
+SERVICEBUS_CONNECTION_STRING = os.getenv(
+    "SERVICEBUS_CONNECTION_STRING",
+    "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;"
+    "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+)
+COSMOS_ENDPOINT = os.getenv("COSMOS_ENDPOINT", "http://localhost:8081")
+COSMOS_KEY = os.getenv(
+    "COSMOS_KEY",
+    "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==",
+)
+COSMOS_DATABASE = os.getenv("COSMOS_DATABASE", "quickbite")
+ADMIN_PIN = os.getenv("ADMIN_PIN", "1234")
+SERVICEBUS_CONFIG_PATH = os.getenv("SERVICEBUS_CONFIG_PATH", "../infra/servicebus-config.json")
+ARCHIVE_QUEUE = "orders-archive"
+
+DEFAULT_RESTAURANTS = [
+    {"id": "pizza-palace", "name": "Pizza Palace", "emoji": "🍕", "menu": ["Margherita", "Pepperoni", "Veggie Supreme"]},
+    {"id": "burger-barn", "name": "Burger Barn", "emoji": "🍔", "menu": ["Classic Burger", "Double Burger", "Fries"]},
+    {"id": "sushi-spot", "name": "Sushi Spot", "emoji": "🍣", "menu": ["Salmon Roll", "Tuna Nigiri", "Miso Soup"]},
+]
+
+containers = {}
+servicebus_client = None
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def clean(item):
+    """Remove Cosmos DB system fields (_rid, _etag, ...) before returning data."""
+    return {k: v for k, v in item.items() if not k.startswith("_")}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global servicebus_client
+    cosmos = CosmosClient(COSMOS_ENDPOINT, credential=COSMOS_KEY, enable_endpoint_discovery=False)
+    database = cosmos.create_database_if_not_exists(COSMOS_DATABASE)
+    containers["restaurants"] = database.create_container_if_not_exists(id="restaurants", partition_key=PartitionKey(path="/id"))
+    containers["drivers"] = database.create_container_if_not_exists(id="drivers", partition_key=PartitionKey(path="/id"))
+    containers["orders"] = database.create_container_if_not_exists(id="orders", partition_key=PartitionKey(path="/restaurant"))
+
+    # Seed the 3 original restaurants (only if they don't exist yet)
+    for restaurant in DEFAULT_RESTAURANTS:
+        try:
+            containers["restaurants"].create_item({**restaurant, "status": "active", "created_at": now()})
+        except CosmosResourceExistsError:
+            pass
+
+    servicebus_client = ServiceBusClient.from_connection_string(SERVICEBUS_CONNECTION_STRING)
+    yield
+    servicebus_client.close()
+
+
+app = FastAPI(title="QuickBite Management API", version="1.0.0", lifespan=lifespan)
+
+
+# ---------- Security: simple PIN (to be replaced by Entra ID later) ----------
+
+def require_pin(x_admin_pin: str = Header(default="")):
+    if not secrets.compare_digest(x_admin_pin.encode(), ADMIN_PIN.encode()):
+        raise HTTPException(status_code=401, detail="Wrong admin PIN.")
+
+
+# ---------- Models ----------
+
+class RestaurantCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=40)
+    emoji: str = Field(default="🍽️", max_length=8)
+    menu: list[str] = Field(min_length=1, max_length=30)
+
+
+class MenuUpdate(BaseModel):
+    menu: list[str] = Field(min_length=1, max_length=30)
+
+
+class DriverCreate(BaseModel):
+    id: str = Field(pattern=r"^[a-z0-9-]{2,30}$", description="lowercase name, e.g. fahad")
+    restaurants: list[str] = Field(min_length=1)
+
+
+# ---------- Helpers ----------
+
+def slugify(name: str) -> str:
+    """'Shawarma House' -> 'shawarma-house' (used as the Service Bus topic name)."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def clean_menu(menu: list[str]) -> list[str]:
+    items = [m.strip() for m in menu if m.strip()]
+    if not items:
+        raise HTTPException(status_code=422, detail="The menu needs at least one item.")
+    return list(dict.fromkeys(items))  # remove duplicates, keep order
+
+
+def subscription_settings(forward_to: str = "") -> dict:
+    return {
+        "DeadLetteringOnMessageExpiration": True,
+        "DefaultMessageTimeToLive": "PT1H",
+        "LockDuration": "PT1M",
+        "MaxDeliveryCount": 5,
+        "ForwardDeadLetteredMessagesTo": "",
+        "ForwardTo": forward_to,
+        "RequiresSession": False,
+    }
+
+
+def add_topic_to_config(topic: str) -> bool:
+    """Write a new restaurant topic into servicebus-config.json. Active after a Service Bus restart."""
+    with open(SERVICEBUS_CONFIG_PATH, encoding="utf-8") as f:
+        config = json.load(f)
+    namespace = config["UserConfig"]["Namespaces"][0]
+    if any(t["Name"] == topic for t in namespace["Topics"]):
+        return False
+    namespace["Topics"].append({
+        "Name": topic,
+        "Properties": {
+            "DefaultMessageTimeToLive": "PT1H",
+            "DuplicateDetectionHistoryTimeWindow": "PT20S",
+            "RequiresDuplicateDetection": False,
+        },
+        "Subscriptions": [
+            {"Name": "drivers", "Properties": subscription_settings(), "Rules": []},
+            {"Name": "archive", "Properties": subscription_settings(forward_to=ARCHIVE_QUEUE), "Rules": []},
+        ],
+    })
+    with open(SERVICEBUS_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    return True
+
+
+def topic_is_live(topic: str) -> bool:
+    """True if the topic exists in Service Bus right now (i.e. Service Bus was restarted)."""
+    try:
+        with servicebus_client.get_subscription_receiver(topic_name=topic, subscription_name="drivers") as receiver:
+            receiver.peek_messages(max_message_count=1)
+        return True
+    except ServiceBusError:
+        return False
+
+
+def all_restaurants() -> list[dict]:
+    """All restaurants; 'pending-restart' ones become 'active' once their topic exists."""
+    restaurants = []
+    for item in containers["restaurants"].read_all_items():
+        if item.get("status") == "pending-restart" and topic_is_live(item["id"]):
+            item["status"] = "active"
+            item["activated_at"] = now()
+            containers["restaurants"].upsert_item(item)
+        restaurants.append(clean(item))
+    return sorted(restaurants, key=lambda r: r["name"])
+
+
+# ---------- Public endpoints (used by the app and other services) ----------
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/restaurants")
+def list_active_restaurants():
+    return [
+        {k: r[k] for k in ("id", "name", "emoji", "menu")}
+        for r in all_restaurants()
+        if r["status"] == "active"
+    ]
+
+
+# ---------- Admin endpoints (need the X-Admin-Pin header) ----------
+
+@app.post("/admin/login", dependencies=[Depends(require_pin)])
+def login():
+    return {"ok": True}
+
+
+@app.get("/admin/restaurants", dependencies=[Depends(require_pin)])
+def admin_list_restaurants():
+    return all_restaurants()
+
+
+@app.post("/admin/restaurants", status_code=201, dependencies=[Depends(require_pin)])
+def create_restaurant(body: RestaurantCreate):
+    restaurant_id = slugify(body.name)
+    if len(restaurant_id) < 3:
+        raise HTTPException(status_code=422, detail="Restaurant name is too short.")
+
+    restaurant = {
+        "id": restaurant_id,
+        "name": body.name.strip(),
+        "emoji": body.emoji.strip() or "🍽️",
+        "menu": clean_menu(body.menu),
+        "status": "pending-restart",
+        "created_at": now(),
+    }
+    try:
+        containers["restaurants"].create_item(restaurant)
+    except CosmosResourceExistsError:
+        raise HTTPException(status_code=409, detail=f"Restaurant '{restaurant_id}' already exists.")
+
+    try:
+        add_topic_to_config(restaurant_id)
+    except Exception as error:
+        containers["restaurants"].delete_item(restaurant_id, partition_key=restaurant_id)
+        raise HTTPException(status_code=500, detail=f"Could not update Service Bus config: {error}")
+
+    return {
+        **restaurant,
+        "message": "Saved. Restart Service Bus to activate it: docker compose restart servicebus",
+    }
+
+
+@app.put("/admin/restaurants/{restaurant_id}/menu", dependencies=[Depends(require_pin)])
+def update_menu(restaurant_id: str, body: MenuUpdate):
+    matches = [r for r in containers["restaurants"].read_all_items() if r["id"] == restaurant_id]
+    if not matches:
+        raise HTTPException(status_code=404, detail="Restaurant not found.")
+    restaurant = matches[0]
+    restaurant["menu"] = clean_menu(body.menu)
+    restaurant["updated_at"] = now()
+    containers["restaurants"].upsert_item(restaurant)
+    return clean(restaurant)
+
+
+@app.get("/admin/drivers", dependencies=[Depends(require_pin)])
+def list_drivers():
+    drivers = [clean(d) for d in containers["drivers"].read_all_items()]
+    return sorted(drivers, key=lambda d: d["id"])
+
+
+@app.post("/admin/drivers", status_code=201, dependencies=[Depends(require_pin)])
+def create_driver(body: DriverCreate):
+    known = {r["id"] for r in containers["restaurants"].read_all_items()}
+    unknown = [r for r in body.restaurants if r not in known]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown restaurant(s): {', '.join(unknown)}")
+
+    driver = {"id": body.id, "restaurants": sorted(set(body.restaurants)), "updated_at": now()}
+    try:
+        containers["drivers"].create_item(driver)
+    except CosmosResourceExistsError:
+        raise HTTPException(status_code=409, detail=f"Driver '{body.id}' already exists.")
+    return driver
+
+
+
+# ---------- Orders & reports ----------
+
+ORDER_TTL = timedelta(hours=1)  # same as the Service Bus message time-to-live
+STATUSES = ("waiting", "accepted", "expired")
+
+
+def parse_time(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def with_live_status(order: dict) -> dict:
+    """'placed' -> 'waiting', or 'expired' if older than the 1-hour TTL (moved to the dead-letter queue)."""
+    order = clean(order)
+    if order.get("status") == "placed":
+        created = parse_time(order.get("created_at"))
+        expired = created is not None and datetime.now(timezone.utc) - created > ORDER_TTL
+        order["status"] = "expired" if expired else "waiting"
+    return order
+
+
+def load_orders(restaurant: str | None = None) -> list[dict]:
+    query = "SELECT * FROM c"
+    parameters = []
+    if restaurant:
+        query += " WHERE c.restaurant = @restaurant"
+        parameters.append({"name": "@restaurant", "value": restaurant})
+    items = containers["orders"].query_items(
+        query=query, parameters=parameters, enable_cross_partition_query=True
+    )
+    return [with_live_status(order) for order in items]
+
+
+@app.get("/admin/orders", dependencies=[Depends(require_pin)])
+def list_orders(
+    restaurant: str | None = None,
+    status: str | None = Query(default=None, pattern="^(waiting|accepted|expired)$"),
+    driver_id: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    orders = load_orders(restaurant)
+    if status:
+        orders = [o for o in orders if o["status"] == status]
+    if driver_id:
+        orders = [o for o in orders if o.get("driver_id") == driver_id]
+    orders.sort(key=lambda o: o.get("created_at") or "", reverse=True)  # newest first
+    return orders[:limit]
+
+
+@app.get("/admin/reports/summary", dependencies=[Depends(require_pin)])
+def report_summary():
+    orders = load_orders()
+    names = {r["id"]: f'{r.get("emoji", "")} {r["name"]}'.strip() for r in containers["restaurants"].read_all_items()}
+
+    by_status = Counter(o["status"] for o in orders)
+
+    by_restaurant = {}
+    for o in orders:
+        row = by_restaurant.setdefault(o["restaurant"], {
+            "restaurant": o["restaurant"],
+            "name": names.get(o["restaurant"], o["restaurant"]),
+            "total": 0, "waiting": 0, "accepted": 0, "expired": 0,
+        })
+        row["total"] += 1
+        row[o["status"]] = row.get(o["status"], 0) + 1
+
+    by_driver = Counter(o["driver_id"] for o in orders if o["status"] == "accepted" and o.get("driver_id"))
+
+    items = Counter()
+    for o in orders:
+        for item in o.get("items", []):
+            items[item["name"]] += item.get("quantity", 0)
+
+    minutes_to_accept = []
+    for o in orders:
+        created, accepted = parse_time(o.get("created_at")), parse_time(o.get("accepted_at"))
+        if created and accepted:
+            minutes_to_accept.append((accepted - created).total_seconds() / 60)
+
+    total = len(orders)
+    return {
+        "generated_at": now(),
+        "total_orders": total,
+        "by_status": {s: by_status.get(s, 0) for s in STATUSES},
+        "acceptance_rate_percent": round(100 * by_status.get("accepted", 0) / total, 1) if total else 0,
+        "avg_minutes_to_accept": round(sum(minutes_to_accept) / len(minutes_to_accept), 1) if minutes_to_accept else None,
+        "by_restaurant": sorted(by_restaurant.values(), key=lambda r: r["total"], reverse=True),
+        "by_driver": [{"driver_id": d, "accepted": n} for d, n in by_driver.most_common()],
+        "top_items": [{"name": n, "quantity": q} for n, q in items.most_common(5)],
+    }

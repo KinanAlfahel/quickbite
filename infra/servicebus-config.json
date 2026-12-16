@@ -3,7 +3,22 @@
     "Namespaces": [
       {
         "Name": "sbemulatorns",
-        "Queues": [],
+        "Queues": [
+          {
+            "Name": "orders-archive",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": true,
+              "DefaultMessageTimeToLive": "PT1H",
+              "DuplicateDetectionHistoryTimeWindow": "PT20S",
+              "ForwardDeadLetteredMessagesTo": "",
+              "ForwardTo": "",
+              "LockDuration": "PT1M",
+              "MaxDeliveryCount": 5,
+              "RequiresDuplicateDetection": false,
+              "RequiresSession": false
+            }
+          }
+        ],
         "Topics": [
           {
             "Name": "pizza-palace",
@@ -34,7 +49,7 @@
                   "LockDuration": "PT1M",
                   "MaxDeliveryCount": 5,
                   "ForwardDeadLetteredMessagesTo": "",
-                  "ForwardTo": "",
+                  "ForwardTo": "orders-archive",
                   "RequiresSession": false
                 },
                 "Rules": []
@@ -70,7 +85,7 @@
                   "LockDuration": "PT1M",
                   "MaxDeliveryCount": 5,
                   "ForwardDeadLetteredMessagesTo": "",
-                  "ForwardTo": "",
+                  "ForwardTo": "orders-archive",
                   "RequiresSession": false
                 },
                 "Rules": []
@@ -106,7 +121,79 @@
                   "LockDuration": "PT1M",
                   "MaxDeliveryCount": 5,
                   "ForwardDeadLetteredMessagesTo": "",
+                  "ForwardTo": "orders-archive",
+                  "RequiresSession": false
+                },
+                "Rules": []
+              }
+            ]
+          },
+          {
+            "Name": "shawarma-house",
+            "Properties": {
+              "DefaultMessageTimeToLive": "PT1H",
+              "DuplicateDetectionHistoryTimeWindow": "PT20S",
+              "RequiresDuplicateDetection": false
+            },
+            "Subscriptions": [
+              {
+                "Name": "drivers",
+                "Properties": {
+                  "DeadLetteringOnMessageExpiration": true,
+                  "DefaultMessageTimeToLive": "PT1H",
+                  "LockDuration": "PT1M",
+                  "MaxDeliveryCount": 5,
+                  "ForwardDeadLetteredMessagesTo": "",
                   "ForwardTo": "",
+                  "RequiresSession": false
+                },
+                "Rules": []
+              },
+              {
+                "Name": "archive",
+                "Properties": {
+                  "DeadLetteringOnMessageExpiration": true,
+                  "DefaultMessageTimeToLive": "PT1H",
+                  "LockDuration": "PT1M",
+                  "MaxDeliveryCount": 5,
+                  "ForwardDeadLetteredMessagesTo": "",
+                  "ForwardTo": "orders-archive",
+                  "RequiresSession": false
+                },
+                "Rules": []
+              }
+            ]
+          },
+          {
+            "Name": "kabsa-corner",
+            "Properties": {
+              "DefaultMessageTimeToLive": "PT1H",
+              "DuplicateDetectionHistoryTimeWindow": "PT20S",
+              "RequiresDuplicateDetection": false
+            },
+            "Subscriptions": [
+              {
+                "Name": "drivers",
+                "Properties": {
+                  "DeadLetteringOnMessageExpiration": true,
+                  "DefaultMessageTimeToLive": "PT1H",
+                  "LockDuration": "PT1M",
+                  "MaxDeliveryCount": 5,
+                  "ForwardDeadLetteredMessagesTo": "",
+                  "ForwardTo": "",
+                  "RequiresSession": false
+                },
+                "Rules": []
+              },
+              {
+                "Name": "archive",
+                "Properties": {
+                  "DeadLetteringOnMessageExpiration": true,
+                  "DefaultMessageTimeToLive": "PT1H",
+                  "LockDuration": "PT1M",
+                  "MaxDeliveryCount": 5,
+                  "ForwardDeadLetteredMessagesTo": "",
+                  "ForwardTo": "orders-archive",
                   "RequiresSession": false
                 },
                 "Rules": []
