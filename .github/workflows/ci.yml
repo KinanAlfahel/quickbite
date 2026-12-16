@@ -56,9 +56,11 @@ jobs:
       - name: Lint (ruff)
         run: ruff check functions
 
-      - name: Import check
+      -      - name: Unit tests (pytest)
         working-directory: functions
-        run: python -c "import function_app; print('function_app.py loads OK')"
+        run: |
+          pip install -r requirements-dev.txt
+          pytest -v
 
   # ---------- Mobile app: install + bundle ----------
   mobile-app:

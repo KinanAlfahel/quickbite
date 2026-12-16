@@ -1,1 +1,6 @@
 
+
+.venv
+tests/
+pytest.ini
+requirements-dev.txt
