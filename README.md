@@ -9,13 +9,13 @@ Everything runs **locally at zero cost** using the official Azure emulators in D
 
 ```mermaid
 flowchart LR
-    C[👤 Customer] -->|POST /orders| OA[Order API<br/>FastAPI container]
+    C[📱 Customer app] -->|POST /orders| OA[Order API<br/>FastAPI container]
     OA -->|publish| T{{Service Bus topic<br/>one per restaurant}}
     T --> SD[drivers<br/>subscription]
     T --> SA[archive<br/>subscription]
     SA -->|trigger| F[Azure Function<br/>archive]
     F -->|create_item| DB[(Cosmos DB<br/>orders)]
-    D[🛵 Driver] -->|accept-next| DA[Driver API<br/>FastAPI container]
+    D[📱 Driver app] -->|accept-next| DA[Driver API<br/>FastAPI container]
     SD -->|peek-lock receive| DA
     DA -->|status = accepted| DB
 ```
@@ -64,12 +64,20 @@ quickbite/
 │   ├── host.json
 │   ├── local.settings.example.json
 │   └── requirements.txt
+├── mobile-app/                   # React Native (Expo) app for customers & drivers
+│   ├── App.js
+│   ├── api.js                    # calls Order API & Driver API
+│   ├── config.js                 # set your PC's IP here
+│   └── screens/
+│       ├── CustomerScreen.js
+│       └── DriverScreen.js
+├── docs/images/                  # screenshots
 └── README.md
 ```
 
 ## 🛠️ Tech stack
 
-Python 3.11 · FastAPI · Uvicorn · azure-servicebus · azure-cosmos · Azure Functions Python v2 · Docker Compose
+Python 3.11 · FastAPI · Uvicorn · azure-servicebus · azure-cosmos · Azure Functions Python v2 · Docker Compose · React Native · Expo
 
 ## ▶️ Run locally
 
@@ -127,6 +135,33 @@ docker compose down
 4. **Driver sees it:** `GET /drivers/omar/available-orders`
 5. **Driver accepts it:** `POST /drivers/omar/accept-next` returns `"status": "accepted"`. A second driver gets **404**, because the first driver won.
 6. **Check Cosmos DB:** open the Data Explorer → `quickbite` → `orders`. The order shows `"status": "accepted"`.
+
+## 📱 Mobile app (React Native + Expo)
+
+The QuickBite app is the user interface for the whole system. It runs on a real Android phone and calls the Order API and Driver API over Wi-Fi.
+
+| Customer places an order | Driver sees waiting orders | First driver wins |
+|---|---|---|
+| <img src="docs/images/mobile-customer.png" width="230"> | <img src="docs/images/mobile-driver-orders.png" width="230"> | <img src="docs/images/mobile-driver-accepted.png" width="230"> |
+
+**Features**
+- **Customer:** choose a restaurant, add items, place an order (published to that restaurant's Service Bus topic)
+- **Driver:** choose restaurants (saved in Cosmos DB), see waiting orders (peek), accept the next order (peek-lock, competing consumers)
+
+### Run the app
+1. Install **Node.js LTS** on your PC and **Expo Go** on your Android phone (same Wi-Fi as the PC).
+2. Find your PC's Wi-Fi IPv4 address with `ipconfig` and put it in `mobile-app/config.js` (`PC_IP`).
+3. Allow ports **8000, 8001, 8082** in Windows Firewall (Private network).
+4. Start the app:
+   ```powershell
+   cd mobile-app
+   npm install
+   $env:REACT_NATIVE_PACKAGER_HOSTNAME="YOUR_PC_IP"
+   npx expo start --port 8082
+   ```
+5. Scan the QR code with **Expo Go**.
+
+> Port 8082 is used because the Cosmos DB emulator already uses 8081.
 
 ## 📡 API reference
 
