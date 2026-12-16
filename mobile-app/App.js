@@ -1,0 +1,58 @@
+import { useState } from "react";
+import { StatusBar } from "expo-status-bar";
+import { View, Text, Pressable, StyleSheet } from "react-native";
+import CustomerScreen from "./screens/CustomerScreen";
+import DriverScreen from "./screens/DriverScreen";
+
+const TABS = [
+  { key: "customer", label: "👤 Customer" },
+  { key: "driver", label: "🛵 Driver" },
+];
+
+export default function App() {
+  const [tab, setTab] = useState("customer");
+
+  return (
+    <View style={styles.container}>
+      <StatusBar style="light" />
+      <View style={styles.header}>
+        <Text style={styles.title}>🍔 QuickBite</Text>
+      </View>
+
+      <View style={styles.tabs}>
+        {TABS.map((t) => (
+          <Pressable key={t.key} onPress={() => setTab(t.key)} style={[styles.tab, tab === t.key && styles.tabActive]}>
+            <Text style={[styles.tabText, tab === t.key && styles.tabTextActive]}>{t.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+            <View style={styles.body}>
+        {/* Both screens stay alive; we only hide the inactive one, so nothing is forgotten */}
+        <View style={[styles.screen, tab !== "customer" && styles.hidden]}>
+          <CustomerScreen />
+        </View>
+        <View style={[styles.screen, tab !== "driver" && styles.hidden]}>
+          <DriverScreen />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const ORANGE = "#E8590C";
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: "#fafafa" },
+  header: { backgroundColor: ORANGE, paddingTop: 50, paddingBottom: 14, alignItems: "center" },
+  title: { color: "#fff", fontSize: 22, fontWeight: "bold" },
+  tabs: { flexDirection: "row", backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#eee" },
+  tab: { flex: 1, paddingVertical: 12, alignItems: "center" },
+  tabActive: { borderBottomWidth: 3, borderBottomColor: ORANGE },
+  tabText: { fontSize: 15, color: "#666" },
+  tabTextActive: { color: ORANGE, fontWeight: "bold" },
+  body: { flex: 1 },
+  screen: { flex: 1 },
+  hidden: { display: "none" },
+  placeholder: { textAlign: "center", marginTop: 40, color: "#888" },
+});
