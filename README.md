@@ -1,80 +1,157 @@
-# QuickBite 🍕🍔🍣
+# 🍔 QuickBite — Event-Driven Food Delivery API on Azure Services
 
-A food delivery backend built with **Azure services**, designed to run fully **locally** using official emulators.
+QuickBite is a small food-delivery backend built to practise **Azure messaging and serverless patterns** end to end.
+Customers place orders, every order is published to **Azure Service Bus**, an **Azure Function** archives it to **Cosmos DB**, and drivers compete to accept it.
 
-Customers place orders for a restaurant. Drivers choose the restaurants they deliver for, see available orders, and the **first driver to accept an order gets it**.
+Everything runs **locally at zero cost** using the official Azure emulators in Docker. The APIs are packaged as container images, ready for **Azure Container Apps**.
 
-> 🚧 Work in progress — being built step by step.
-
-## Architecture
+## 🏗️ Architecture
 
 ```mermaid
 flowchart LR
-    C[Customer] -->|POST order| OA[Order API<br/>FastAPI container]
-    OA -->|publish| T[(Service Bus<br/>topic per restaurant)]
-    T -->|drivers subscription| DA[Driver API<br/>FastAPI container]
-    D[Driver] -->|see / accept orders| DA
-    T -->|archive subscription| F[Function App<br/>Service Bus trigger]
-    F -->|save| DB[(Cosmos DB)]
+    C[👤 Customer] -->|POST /orders| OA[Order API<br/>FastAPI container]
+    OA -->|publish| T{{Service Bus topic<br/>one per restaurant}}
+    T --> SD[drivers<br/>subscription]
+    T --> SA[archive<br/>subscription]
+    SA -->|trigger| F[Azure Function<br/>archive]
+    F -->|create_item| DB[(Cosmos DB<br/>orders)]
+    D[🛵 Driver] -->|accept-next| DA[Driver API<br/>FastAPI container]
+    SD -->|peek-lock receive| DA
+    DA -->|status = accepted| DB
 ```
 
-## Azure services used
+## ☁️ Azure services used
 
-| Service | Role in QuickBite | Local equivalent |
-|---|---|---|
-| Azure Container Apps | Hosts the Order API and Driver API | Docker containers |
-| Azure Service Bus | One topic per restaurant, with `drivers` and `archive` subscriptions | Service Bus emulator |
-| Azure Functions | Saves every order to Cosmos DB | Azure Functions Core Tools |
-| Azure Cosmos DB | Stores orders | Cosmos DB emulator |
-| Azure Storage | Required by the Functions runtime | Azurite |
+| Service | How QuickBite uses it |
+|---|---|
+| **Azure Service Bus** | One **topic per restaurant**, each with two **subscriptions** (`drivers`, `archive`) for fan-out |
+| **Azure Functions** (Python v2) | Service Bus topic trigger that archives every order into Cosmos DB |
+| **Azure Cosmos DB** (NoSQL) | Stores orders (partition key `/restaurant`) and driver preferences (partition key `/id`) |
+| **Azure Container Apps** (target) | Order API and Driver API are Docker images ready to deploy as container apps |
+| **Azurite** | Local Azure Storage, required by the Functions host |
 
-## Restaurants
+## 🍽️ Restaurants
 
-- `pizza-palace`
-- `burger-barn`
-- `sushi-spot`
+Each restaurant is a Service Bus **topic**: `pizza-palace`, `burger-barn`, `sushi-spot`.
 
-## Project structure
+## 🧠 Key design decisions
+
+- **Topic per restaurant + two subscriptions:** every order is copied to both `drivers` and `archive`, so archiving and delivery never block each other.
+- **Competing consumers:** drivers receive in **peek-lock** mode, so only the **first driver** to accept gets the order. The message is then **completed**, or **abandoned** if saving fails.
+- **Expiry and dead-lettering:** orders live for **1 hour** (TTL). Unclaimed orders move to the **dead-letter queue** instead of being lost.
+- **Idempotent, race-safe archiving:** the Function uses `create_item` and ignores "already exists", so it never overwrites an order a driver has already accepted.
+- **Zero cost:** official emulators for Service Bus and Cosmos DB, plus Azurite, all in Docker Compose.
+
+## 📁 Project structure
 
 ```
 quickbite/
-├── order-api/    # Customers place orders
-├── driver-api/   # Drivers see and accept orders
-├── functions/    # Saves orders to Cosmos DB
-└── infra/        # Docker Compose + emulator configuration
+├── infra/
+│   ├── docker-compose.yml        # emulators + both APIs
+│   ├── servicebus-config.json    # topics & subscriptions
+│   └── .env.example              # copy to .env (never committed)
+├── order-api/                    # customers place orders → Service Bus
+│   ├── main.py
+│   ├── peek_messages.py          # helper: view messages & dead-letter queues
+│   ├── Dockerfile
+│   └── requirements.txt
+├── driver-api/                   # drivers choose restaurants & accept orders
+│   ├── main.py
+│   ├── Dockerfile
+│   └── requirements.txt
+├── functions/                    # Azure Function: archive orders to Cosmos DB
+│   ├── function_app.py
+│   ├── host.json
+│   ├── local.settings.example.json
+│   └── requirements.txt
+└── README.md
 ```
 
-## Tech stack
+## 🛠️ Tech stack
 
-Python 3.11 · FastAPI · Azure Functions (Python) · Docker · Azure SDK for Python
+Python 3.11 · FastAPI · Uvicorn · azure-servicebus · azure-cosmos · Azure Functions Python v2 · Docker Compose
 
-## Run locally
+## ▶️ Run locally
 
-### Prerequisites
-- Docker Desktop (with WSL 2 on Windows)
-- Python 3.11
-- Azure Functions Core Tools v4
+**Prerequisites:** Docker Desktop (WSL2), Python 3.11, Azure Functions Core Tools v4.
 
-### 1. Start the local Azure services
-
+### 1. Start the emulators and APIs
 ```powershell
 cd infra
-copy .env.example .env   # then set your own SQL password in .env
-docker compose up -d
+copy .env.example .env
+docker compose up -d --build
+docker compose ps
 ```
 
-This starts:
+| Container | URL |
+|---|---|
+| order-api | http://localhost:8000/docs |
+| driver-api | http://localhost:8001/docs |
+| cosmosdb-emulator | http://localhost:1234 (Data Explorer) |
+| servicebus-emulator | localhost:5672 |
+| mssql | internal (used by Service Bus emulator) |
+| azurite | localhost:10000-10002 |
 
-| Container | Emulates | URL |
-|---|---|---|
-| `servicebus-emulator` | Azure Service Bus | `sb://localhost` (AMQP 5672), health: http://localhost:5300/health |
-| `mssql` | SQL Server (backend for the Service Bus emulator) | — |
-| `cosmosdb-emulator` | Azure Cosmos DB (NoSQL API) | http://localhost:8081, Data Explorer: http://localhost:1234 |
-| `azurite` | Azure Storage (for Functions) | http://localhost:10000 |
-
-Service Bus entities are defined in [`infra/servicebus-config.json`](infra/servicebus-config.json): one topic per restaurant, each with a `drivers` and an `archive` subscription.
-
-### Stop the services
-
+### 2. Start the Azure Function
 ```powershell
+cd functions
+py -3.11 -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy local.settings.example.json local.settings.json
+func start
+```
+
+### 3. Stop everything
+```powershell
+cd infra
 docker compose down
+```
+
+## 🚀 Try it: one order, end to end
+
+1. **Driver picks restaurants:** `PUT /drivers/omar/restaurants` (port 8001)
+   ```json
+   { "restaurants": ["burger-barn"] }
+   ```
+2. **Customer places an order:** `POST /orders` (port 8000), which returns **202**
+   ```json
+   {
+     "restaurant": "burger-barn",
+     "customer_name": "Khalid",
+     "delivery_address": "King Fahd Road, Riyadh",
+     "items": [{ "name": "Double Burger", "quantity": 2 }]
+   }
+   ```
+3. **Function archives it:** the `func start` log shows `Archived order ... for burger-barn`.
+4. **Driver sees it:** `GET /drivers/omar/available-orders`
+5. **Driver accepts it:** `POST /drivers/omar/accept-next` returns `"status": "accepted"`. A second driver gets **404**, because the first driver won.
+6. **Check Cosmos DB:** open the Data Explorer → `quickbite` → `orders`. The order shows `"status": "accepted"`.
+
+## 📡 API reference
+
+**Order API (port 8000)**
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/health` | Health check |
+| GET | `/restaurants` | List restaurants |
+| POST | `/orders` | Place an order and publish it to the restaurant's topic |
+
+**Driver API (port 8001)**
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/health` | Health check |
+| PUT | `/drivers/{driver_id}/restaurants` | Choose the restaurants a driver works for |
+| GET | `/drivers/{driver_id}` | Get a driver's restaurants |
+| GET | `/drivers/{driver_id}/available-orders` | Peek waiting orders (doesn't remove them) |
+| POST | `/drivers/{driver_id}/accept-next` | Accept the next order (competing consumers) |
+
+## 🔐 Secrets
+
+`infra/.env` and `functions/local.settings.json` are **never committed**. Only the `*.example` files are in the repo. The keys in the examples are the public, well-known **emulator** keys.
+
+## 📄 License
+
+MIT
