@@ -142,7 +142,7 @@ The QuickBite app is the user interface for the whole system. It runs on a real 
 
 | Customer places an order | Driver sees waiting orders | First driver wins |
 |---|---|---|
-| <img src="docs/images/mobile-customer.png" width="230"> | <img src="docs/images/mobile-driver-orders.png" width="230"> | <img src="docs/images/mobile-driver-accepted.png" width="230"> |
+| <img src="docs/images/mobile-customer.jpeg" width="230"> | <img src="docs/images/mobile-driver-orders.jpeg" width="230"> | <img src="docs/images/mobile-driver-accepted.jpeg" width="230"> |
 
 **Features**
 - **Customer:** choose a restaurant, add items, place an order (published to that restaurant's Service Bus topic)
