@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  # ---------- The 3 APIs: lint, import check, Docker build ----------
+  # ---------- The 3 APIs: lint, import check, unit tests, Docker build ----------
   apis:
     name: ${{ matrix.service }}
     runs-on: ubuntu-latest
@@ -34,10 +34,20 @@ jobs:
         working-directory: ${{ matrix.service }}
         run: python -c "import main; print('main.py loads OK')"
 
+      - name: Unit tests (pytest)
+        working-directory: ${{ matrix.service }}
+        run: |
+          if [ -d tests ]; then
+            pip install -r requirements-dev.txt
+            pytest -v
+          else
+            echo "No tests for this service yet"
+          fi
+
       - name: Build Docker image
         run: docker build -t quickbite-${{ matrix.service }}:ci ${{ matrix.service }}
 
-  # ---------- Azure Function: lint + import check ----------
+  # ---------- Azure Function: lint, import check, unit tests ----------
   function:
     name: functions
     runs-on: ubuntu-latest
@@ -56,7 +66,11 @@ jobs:
       - name: Lint (ruff)
         run: ruff check functions
 
-      -      - name: Unit tests (pytest)
+      - name: Import check
+        working-directory: functions
+        run: python -c "import function_app; print('function_app.py loads OK')"
+
+      - name: Unit tests (pytest)
         working-directory: functions
         run: |
           pip install -r requirements-dev.txt
