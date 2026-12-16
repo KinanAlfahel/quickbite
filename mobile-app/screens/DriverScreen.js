@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ScrollView, View, Text, TextInput, Pressable, ActivityIndicator, StyleSheet } from "react-native";
-import { RESTAURANTS } from "../config";
+import useRestaurants from "../useRestaurants";
 import { getDriver, setDriverRestaurants, getAvailableOrders, acceptNextOrder } from "../api";
 
 // The API may return a list, or an object containing lists — turn it into one simple list
@@ -13,11 +13,6 @@ function toOrderList(data) {
   return [];
 }
 
-function restaurantLabel(id) {
-  const r = RESTAURANTS.find((x) => x.id === id);
-  return r ? `${r.emoji} ${r.name}` : id;
-}
-
 export default function DriverScreen() {
   const [driverId, setDriverId] = useState("");
   const [selected, setSelected] = useState([]);
@@ -28,6 +23,12 @@ export default function DriverScreen() {
   const [busy, setBusy] = useState("");
 
   const id = driverId.trim().toLowerCase();
+    const { restaurants, reload: reloadRestaurants } = useRestaurants();
+
+  function restaurantLabel(restaurantId) {
+    const r = restaurants.find((x) => x.id === restaurantId);
+    return r ? `${r.emoji} ${r.name}` : restaurantId;
+  }
 
   // Runs an API action with a loading spinner and error handling
   async function run(name, action) {
@@ -55,6 +56,7 @@ export default function DriverScreen() {
 
   const loadDriver = () =>
     run("load", async () => {
+              reloadRestaurants();
       try {
         const driver = await getDriver(id);
         setSelected(driver.restaurants || []);
@@ -124,8 +126,8 @@ export default function DriverScreen() {
 
       <Text style={styles.heading}>2. Restaurants you deliver for</Text>
       <View style={styles.row}>
-        {RESTAURANTS.map((r) => {
-          const on = selected.includes(r.id);
+        {restaurants.map((r) => {
+                      const on = selected.includes(r.id);
           return (
             <Pressable key={r.id} onPress={() => toggleRestaurant(r.id)} style={[styles.chip, on && styles.chipActive]}>
               <Text style={[styles.chipText, on && styles.chipTextActive]}>
@@ -174,19 +176,19 @@ export default function DriverScreen() {
   );
 }
 
-const ORANGE = "#E8590C";
+const THEME = "#355E3B";
 
 const styles = StyleSheet.create({
   container: { padding: 16, paddingBottom: 40 },
   heading: { fontSize: 16, fontWeight: "bold", marginTop: 16, marginBottom: 8 },
   inlineRow: { flexDirection: "row", gap: 8, alignItems: "center" },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 4 },
-  chip: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: ORANGE },
-  chipActive: { backgroundColor: ORANGE },
-  chipText: { color: ORANGE },
+  chip: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: THEME },
+  chipActive: { backgroundColor: THEME },
+  chipText: { color: THEME },
   chipTextActive: { color: "#fff", fontWeight: "bold" },
   input: { borderWidth: 1, borderColor: "#ccc", borderRadius: 8, padding: 10, backgroundColor: "#fff" },
-  button: { backgroundColor: ORANGE, padding: 12, borderRadius: 8, alignItems: "center", marginTop: 8 },
+  button: { backgroundColor: THEME, padding: 12, borderRadius: 8, alignItems: "center", marginTop: 8 },
   buttonDisabled: { opacity: 0.6 },
   buttonText: { color: "#fff", fontWeight: "bold" },
   message: { marginTop: 12, color: "#1c7ed6" },

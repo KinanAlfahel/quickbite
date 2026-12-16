@@ -1,10 +1,13 @@
 import { useState } from "react";
-import { ScrollView, View, Text, TextInput, Pressable, ActivityIndicator, StyleSheet } from "react-native";
-import { RESTAURANTS } from "../config";
+import {
+  ScrollView, View, Text, TextInput, Pressable, ActivityIndicator, RefreshControl, StyleSheet,
+} from "react-native";
+import useRestaurants from "../useRestaurants";
 import { placeOrder } from "../api";
 
 export default function CustomerScreen() {
-  const [restaurantId, setRestaurantId] = useState(RESTAURANTS[0].id);
+  const { restaurants, loading: loadingRestaurants, error: restaurantsError, reload } = useRestaurants();
+  const [restaurantId, setRestaurantId] = useState(null);
   const [quantities, setQuantities] = useState({});
   const [customerName, setCustomerName] = useState("");
   const [address, setAddress] = useState("");
@@ -12,7 +15,8 @@ export default function CustomerScreen() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
 
-  const restaurant = RESTAURANTS.find((r) => r.id === restaurantId);
+  // Until the customer picks one, use the first restaurant in the list
+  const restaurant = restaurants.find((r) => r.id === restaurantId) || restaurants[0];
 
   function chooseRestaurant(id) {
     setRestaurantId(id);
@@ -35,6 +39,10 @@ export default function CustomerScreen() {
   async function submit() {
     setError("");
     setResult(null);
+    if (!restaurant) {
+      setError("No restaurants available yet.");
+      return;
+    }
     if (!customerName.trim() || !address.trim()) {
       setError("Please enter your name and delivery address.");
       return;
@@ -46,7 +54,7 @@ export default function CustomerScreen() {
     setLoading(true);
     try {
       const order = await placeOrder({
-        restaurant: restaurantId,
+        restaurant: restaurant.id,
         customer_name: customerName.trim(),
         delivery_address: address.trim(),
         items,
@@ -61,37 +69,50 @@ export default function CustomerScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+    <ScrollView
+      contentContainerStyle={styles.container}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={<RefreshControl refreshing={loadingRestaurants} onRefresh={reload} colors={[THEME]} />}
+    >
       <Text style={styles.heading}>1. Choose a restaurant</Text>
+      <Text style={styles.hint}>Pull down to refresh the restaurant list.</Text>
+      {restaurantsError ? <Text style={styles.error}>⚠️ {restaurantsError}</Text> : null}
+      {!loadingRestaurants && !restaurantsError && restaurants.length === 0 ? (
+        <Text style={styles.hint}>No restaurants yet.</Text>
+      ) : null}
+
       <View style={styles.row}>
-        {RESTAURANTS.map((r) => (
-          <Pressable
-            key={r.id}
-            onPress={() => chooseRestaurant(r.id)}
-            style={[styles.chip, r.id === restaurantId && styles.chipActive]}
-          >
-            <Text style={[styles.chipText, r.id === restaurantId && styles.chipTextActive]}>
-              {r.emoji} {r.name}
-            </Text>
-          </Pressable>
-        ))}
+        {restaurants.map((r) => {
+          const active = restaurant && r.id === restaurant.id;
+          return (
+            <Pressable key={r.id} onPress={() => chooseRestaurant(r.id)} style={[styles.chip, active && styles.chipActive]}>
+              <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                {r.emoji} {r.name}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
-      <Text style={styles.heading}>2. Add items</Text>
-      {restaurant.menu.map((item) => (
-        <View key={item} style={styles.menuRow}>
-          <Text style={styles.menuItem}>{item}</Text>
-          <View style={styles.stepper}>
-            <Pressable onPress={() => changeQuantity(item, -1)} style={styles.stepButton}>
-              <Text style={styles.stepText}>−</Text>
-            </Pressable>
-            <Text style={styles.quantity}>{quantities[item] || 0}</Text>
-            <Pressable onPress={() => changeQuantity(item, 1)} style={styles.stepButton}>
-              <Text style={styles.stepText}>+</Text>
-            </Pressable>
-          </View>
-        </View>
-      ))}
+      {restaurant ? (
+        <>
+          <Text style={styles.heading}>2. Add items</Text>
+          {restaurant.menu.map((item) => (
+            <View key={item} style={styles.menuRow}>
+              <Text style={styles.menuItem}>{item}</Text>
+              <View style={styles.stepper}>
+                <Pressable onPress={() => changeQuantity(item, -1)} style={styles.stepButton}>
+                  <Text style={styles.stepText}>−</Text>
+                </Pressable>
+                <Text style={styles.quantity}>{quantities[item] || 0}</Text>
+                <Pressable onPress={() => changeQuantity(item, 1)} style={styles.stepButton}>
+                  <Text style={styles.stepText}>+</Text>
+                </Pressable>
+              </View>
+            </View>
+          ))}
+        </>
+      ) : null}
 
       <Text style={styles.heading}>3. Your details</Text>
       <TextInput style={styles.input} placeholder="Your name" value={customerName} onChangeText={setCustomerName} />
@@ -116,15 +137,16 @@ export default function CustomerScreen() {
   );
 }
 
-const ORANGE = "#E8590C";
+const THEME = "#355E3B";
 
 const styles = StyleSheet.create({
   container: { padding: 16, paddingBottom: 40 },
   heading: { fontSize: 16, fontWeight: "bold", marginTop: 16, marginBottom: 8 },
+  hint: { color: "#888", fontSize: 12, marginBottom: 8 },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  chip: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: ORANGE },
-  chipActive: { backgroundColor: ORANGE },
-  chipText: { color: ORANGE },
+  chip: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: THEME },
+  chipActive: { backgroundColor: THEME },
+  chipText: { color: THEME },
   chipTextActive: { color: "#fff", fontWeight: "bold" },
   menuRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: "#eee" },
   menuItem: { fontSize: 15 },
@@ -133,7 +155,7 @@ const styles = StyleSheet.create({
   stepText: { fontSize: 20 },
   quantity: { width: 32, textAlign: "center", fontSize: 16 },
   input: { borderWidth: 1, borderColor: "#ccc", borderRadius: 8, padding: 10, marginBottom: 10, backgroundColor: "#fff" },
-  button: { backgroundColor: ORANGE, padding: 14, borderRadius: 8, alignItems: "center", marginTop: 8 },
+  button: { backgroundColor: THEME, padding: 14, borderRadius: 8, alignItems: "center", marginTop: 8 },
   buttonDisabled: { opacity: 0.6 },
   buttonText: { color: "#fff", fontWeight: "bold", fontSize: 16 },
   error: { color: "#c92a2a", marginTop: 12 },

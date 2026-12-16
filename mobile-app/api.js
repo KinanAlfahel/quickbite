@@ -1,4 +1,4 @@
-import { ORDER_API, DRIVER_API } from "./config";
+import { ORDER_API, DRIVER_API, MANAGEMENT_API } from "./config";
 
 // One helper for every API call: sends JSON, reads JSON, turns errors into messages
 async function request(url, options = {}) {
@@ -6,8 +6,8 @@ async function request(url, options = {}) {
   try {
     response = await fetch(url, {
       ...options,
-      headers: { "Content-Type": "application/json" },
-    });
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+        });
   } catch {
     throw new Error("Cannot reach the server. Is Docker running and is PC_IP correct in config.js?");
   }
@@ -53,4 +53,62 @@ export function getAvailableOrders(driverId) {
 
 export function acceptNextOrder(driverId) {
   return request(`${DRIVER_API}/drivers/${encodeURIComponent(driverId)}/accept-next`, { method: "POST" });
+}
+
+
+// ---- Management API (port 8002) ----
+export function getRestaurants() {
+  return request(`${MANAGEMENT_API}/restaurants`);
+}
+
+
+// ---- Management API: admin (needs the PIN) ----
+const adminHeaders = (pin) => ({ "X-Admin-Pin": pin });
+
+export function adminLogin(pin) {
+  return request(`${MANAGEMENT_API}/admin/login`, { method: "POST", headers: adminHeaders(pin) });
+}
+
+export function adminListDrivers(pin) {
+  return request(`${MANAGEMENT_API}/admin/drivers`, { headers: adminHeaders(pin) });
+}
+
+export function adminCreateDriver(pin, driver) {
+  return request(`${MANAGEMENT_API}/admin/drivers`, {
+    method: "POST",
+    headers: adminHeaders(pin),
+    body: JSON.stringify(driver),
+  });
+}
+
+export function adminListRestaurants(pin) {
+  return request(`${MANAGEMENT_API}/admin/restaurants`, { headers: adminHeaders(pin) });
+}
+
+export function adminCreateRestaurant(pin, restaurant) {
+  return request(`${MANAGEMENT_API}/admin/restaurants`, {
+    method: "POST",
+    headers: adminHeaders(pin),
+    body: JSON.stringify(restaurant),
+  });
+}
+
+export function adminUpdateMenu(pin, restaurantId, menu) {
+  return request(`${MANAGEMENT_API}/admin/restaurants/${encodeURIComponent(restaurantId)}/menu`, {
+    method: "PUT",
+    headers: adminHeaders(pin),
+    body: JSON.stringify({ menu }),
+  });
+}
+
+export function adminListOrders(pin, filters = {}) {
+  const query = Object.entries(filters)
+    .filter(([, value]) => value)
+    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+    .join("&");
+  return request(`${MANAGEMENT_API}/admin/orders${query ? `?${query}` : ""}`, { headers: adminHeaders(pin) });
+}
+
+export function adminReport(pin) {
+  return request(`${MANAGEMENT_API}/admin/reports/summary`, { headers: adminHeaders(pin) });
 }

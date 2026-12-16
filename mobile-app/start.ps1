@@ -1,0 +1,2 @@
+$env:REACT_NATIVE_PACKAGER_HOSTNAME="YOUR_PC_IP"
+npx expo start --port 8082

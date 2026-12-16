@@ -3,10 +3,12 @@ import { StatusBar } from "expo-status-bar";
 import { View, Text, Pressable, StyleSheet } from "react-native";
 import CustomerScreen from "./screens/CustomerScreen";
 import DriverScreen from "./screens/DriverScreen";
+import ManagementScreen from "./screens/ManagementScreen";
 
 const TABS = [
   { key: "customer", label: "👤 Customer" },
   { key: "driver", label: "🛵 Driver" },
+  { key: "admin", label: "🛠️ Manage" },
 ];
 
 export default function App() {
@@ -35,24 +37,27 @@ export default function App() {
         <View style={[styles.screen, tab !== "driver" && styles.hidden]}>
           <DriverScreen />
         </View>
+        <View style={[styles.screen, tab !== "admin" && styles.hidden]}>
+          <ManagementScreen />
+        </View>
       </View>
     </View>
   );
 }
 
-const ORANGE = "#E8590C";
+const THEME = "#355E3B";
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#fafafa" },
-  header: { backgroundColor: ORANGE, paddingTop: 50, paddingBottom: 14, alignItems: "center" },
+  header: { backgroundColor: THEME, paddingTop: 50, paddingBottom: 14, alignItems: "center" },
   title: { color: "#fff", fontSize: 22, fontWeight: "bold" },
   tabs: { flexDirection: "row", backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#eee" },
   tab: { flex: 1, paddingVertical: 12, alignItems: "center" },
-  tabActive: { borderBottomWidth: 3, borderBottomColor: ORANGE },
+  tabActive: { borderBottomWidth: 3, borderBottomColor: THEME },
   tabText: { fontSize: 15, color: "#666" },
-  tabTextActive: { color: ORANGE, fontWeight: "bold" },
+  tabTextActive: { color: THEME, fontWeight: "bold" },
   body: { flex: 1 },
-  screen: { flex: 1 },
+    screen: { flex: 1 },
   hidden: { display: "none" },
   placeholder: { textAlign: "center", marginTop: 40, color: "#888" },
 });
