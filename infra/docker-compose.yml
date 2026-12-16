@@ -60,3 +60,18 @@ services:
       - servicebus
       
         
+
+          # QuickBite Driver API (FastAPI) - same image would run on Azure Container Apps
+  driver-api:
+    container_name: driver-api
+    build: ../driver-api
+    ports:
+      - "8001:8000"
+    environment:
+      SERVICEBUS_CONNECTION_STRING: "Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
+      COSMOS_ENDPOINT: "http://cosmosdb-emulator:8081"
+      COSMOS_DATABASE: "quickbite"
+    depends_on:
+      - servicebus
+      - cosmosdb
+    restart: on-failure
