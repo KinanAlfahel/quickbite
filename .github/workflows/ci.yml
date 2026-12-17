@@ -97,3 +97,16 @@ jobs:
 
       - name: Bundle the app (catches syntax and import errors)
         run: npx expo export --platform android --output-dir dist
+        
+  # ---------- Azure infrastructure (Bicep): validate only, nothing is deployed ----------
+  infra:
+    name: bicep
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint and build Bicep (no Azure login, no deployment)
+        run: |
+          az bicep install
+          az bicep lint --file infra/azure/main.bicep
+          az bicep build --file infra/azure/main.bicep --stdout > /dev/null

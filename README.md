@@ -38,7 +38,7 @@ flowchart LR
 | **Azure Service Bus** | One **topic per restaurant** with `drivers` and `archive` subscriptions (fan-out); **auto-forwarding** from every `archive` subscription into one `orders-archive` **queue**; **TTL** and **dead-lettering** |
 | **Azure Functions** (Python v2) | One **Service Bus queue trigger** archives orders from all restaurants into Cosmos DB |
 | **Azure Cosmos DB** (NoSQL) | Containers `orders` (partition key `/restaurant`), `drivers` and `restaurants` (partition key `/id`) |
-| **Azure Container Apps** (target) | Order API, Driver API and Management API are Docker images ready to deploy as container apps |
+| **Azure Container Apps** (target) | The 3 APIs and the archive worker are defined in [Bicep](infra/azure/main.bicep) with **KEDA** autoscaling (Service Bus queue length, scale to zero); validated in CI, not deployed |
 | **Azurite** | Local Azure Storage, required by the Functions host |
 
 ## 🧠 Key design decisions
@@ -219,7 +219,7 @@ python -m pytest -v
 ## 🗺️ Roadmap
 
 - Replace the PIN with **Microsoft Entra ID** sign-in, and keep secrets in **Azure Key Vault** with **Managed Identity**
-- Infrastructure as Code (Bicep), including KEDA autoscaling on Azure Container Apps
+- Deploy the Bicep template with managed identity and Azure Container Registry
 - OpenTelemetry tracing across all services
 - Installable Android APK
 
