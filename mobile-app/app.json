@@ -1,5 +1,6 @@
 {
   "expo": {
+    "scheme": "quickbite",
     "name": "mobile-app",
     "slug": "mobile-app",
     "version": "1.0.0",
@@ -21,7 +22,8 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-sharing"
+      "expo-sharing",
+      "expo-web-browser"
     ]
   }
 }

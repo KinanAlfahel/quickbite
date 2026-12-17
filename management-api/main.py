@@ -8,6 +8,7 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
+import jwt
 from azure.cosmos import CosmosClient, PartitionKey
 from azure.cosmos.exceptions import CosmosResourceExistsError
 from azure.servicebus import ServiceBusClient
@@ -29,6 +30,10 @@ COSMOS_KEY = os.getenv(
 )
 COSMOS_DATABASE = os.getenv("COSMOS_DATABASE", "quickbite")
 ADMIN_PIN = os.getenv("ADMIN_PIN", "1234")
+AUTH_MODE = os.getenv("AUTH_MODE", "pin").lower()  # "pin" (local demo) or "entra" (Microsoft Entra ID)
+ENTRA_TENANT_ID = os.getenv("ENTRA_TENANT_ID", "")
+ENTRA_API_CLIENT_ID = os.getenv("ENTRA_API_CLIENT_ID", "")
+MANAGER_ROLE = "QuickBite.Manager"
 SERVICEBUS_CONFIG_PATH = os.getenv("SERVICEBUS_CONFIG_PATH", "../infra/servicebus-config.json")
 ARCHIVE_QUEUE = "orders-archive"
 
@@ -54,6 +59,10 @@ def clean(item):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global servicebus_client
+
+    if AUTH_MODE == "entra" and not (ENTRA_TENANT_ID and ENTRA_API_CLIENT_ID):
+        raise RuntimeError("AUTH_MODE=entra needs ENTRA_TENANT_ID and ENTRA_API_CLIENT_ID")
+
     cosmos = CosmosClient(COSMOS_ENDPOINT, credential=COSMOS_KEY, enable_endpoint_discovery=False)
     database = cosmos.create_database_if_not_exists(COSMOS_DATABASE)
     containers["restaurants"] = database.create_container_if_not_exists(id="restaurants", partition_key=PartitionKey(path="/id"))
@@ -82,7 +91,67 @@ def require_pin(x_admin_pin: str = Header(default="")):
         raise HTTPException(status_code=401, detail="Wrong admin PIN.")
 
 
-# ---------- Models ----------
+
+# ---------- Security: Microsoft Entra ID (AUTH_MODE=entra) ----------
+
+_jwks_client = None
+
+
+def jwks_client():
+    """Downloads (and caches) the public keys Microsoft uses to sign tokens for your tenant."""
+    global _jwks_client
+    if _jwks_client is None:
+        _jwks_client = jwt.PyJWKClient(
+            f"https://login.microsoftonline.com/{ENTRA_TENANT_ID}/discovery/v2.0/keys", cache_keys=True
+        )
+    return _jwks_client
+
+
+def verify_entra_token(authorization: str) -> dict:
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Sign in with Microsoft first.", headers={"WWW-Authenticate": "Bearer"})
+    token = authorization[7:].strip()
+
+    try:
+        signing_key = jwks_client().get_signing_key_from_jwt(token)
+        claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=["RS256"],
+            audience=[ENTRA_API_CLIENT_ID, f"api://{ENTRA_API_CLIENT_ID}"],  # v2 and v1 token formats
+            options={"require": ["exp", "iss", "aud"]},
+        )
+    except jwt.PyJWTError as error:
+        raise HTTPException(status_code=401, detail=f"Invalid token: {error}")
+
+    allowed_issuers = {
+        f"https://login.microsoftonline.com/{ENTRA_TENANT_ID}/v2.0",  # v2 tokens
+        f"https://sts.windows.net/{ENTRA_TENANT_ID}/",  # v1 tokens
+    }
+    if claims.get("iss") not in allowed_issuers:
+        raise HTTPException(status_code=401, detail="Token was not issued by the QuickBite tenant.")
+
+    if MANAGER_ROLE not in claims.get("roles", []):
+        raise HTTPException(status_code=403, detail="You are signed in, but you don't have the QuickBite Manager role.")
+
+    return {
+        "name": claims.get("name"),
+        "username": claims.get("preferred_username") or claims.get("upn"),
+        "auth": "entra",
+    }
+
+
+def require_admin(x_admin_pin: str = Header(default=""), authorization: str = Header(default="")) -> dict:
+    """One guard for all /admin endpoints.
+
+    AUTH_MODE=entra -> Microsoft Entra ID token only
+    AUTH_MODE=pin   -> admin PIN only
+    AUTH_MODE=both  -> a Microsoft token if one is sent, otherwise the PIN
+    """
+    if AUTH_MODE == "entra" or (AUTH_MODE == "both" and authorization):
+        return verify_entra_token(authorization)
+    require_pin(x_admin_pin)
+    return {"name": "Admin (PIN)", "username": None, "auth": "pin"}# ---------- Models ----------
 
 class RestaurantCreate(BaseModel):
     name: str = Field(min_length=2, max_length=40)
@@ -190,17 +259,24 @@ def list_active_restaurants():
 
 # ---------- Admin endpoints (need the X-Admin-Pin header) ----------
 
-@app.post("/admin/login", dependencies=[Depends(require_pin)])
+@app.post("/admin/login", dependencies=[Depends(require_admin)])
 def login():
     return {"ok": True}
 
 
-@app.get("/admin/restaurants", dependencies=[Depends(require_pin)])
+
+@app.get("/admin/me")
+def me(user: dict = Depends(require_admin)):
+    """Who is signed in? (used by the app to show the manager's name)"""
+    return user
+
+
+@app.get("/admin/restaurants", dependencies=[Depends(require_admin)])
 def admin_list_restaurants():
     return all_restaurants()
 
 
-@app.post("/admin/restaurants", status_code=201, dependencies=[Depends(require_pin)])
+@app.post("/admin/restaurants", status_code=201, dependencies=[Depends(require_admin)])
 def create_restaurant(body: RestaurantCreate):
     restaurant_id = slugify(body.name)
     if len(restaurant_id) < 3:
@@ -231,7 +307,7 @@ def create_restaurant(body: RestaurantCreate):
     }
 
 
-@app.put("/admin/restaurants/{restaurant_id}/menu", dependencies=[Depends(require_pin)])
+@app.put("/admin/restaurants/{restaurant_id}/menu", dependencies=[Depends(require_admin)])
 def update_menu(restaurant_id: str, body: MenuUpdate):
     matches = [r for r in containers["restaurants"].read_all_items() if r["id"] == restaurant_id]
     if not matches:
@@ -243,13 +319,13 @@ def update_menu(restaurant_id: str, body: MenuUpdate):
     return clean(restaurant)
 
 
-@app.get("/admin/drivers", dependencies=[Depends(require_pin)])
+@app.get("/admin/drivers", dependencies=[Depends(require_admin)])
 def list_drivers():
     drivers = [clean(d) for d in containers["drivers"].read_all_items()]
     return sorted(drivers, key=lambda d: d["id"])
 
 
-@app.post("/admin/drivers", status_code=201, dependencies=[Depends(require_pin)])
+@app.post("/admin/drivers", status_code=201, dependencies=[Depends(require_admin)])
 def create_driver(body: DriverCreate):
     known = {r["id"] for r in containers["restaurants"].read_all_items()}
     unknown = [r for r in body.restaurants if r not in known]
@@ -303,7 +379,7 @@ def load_orders(restaurant: str | None = None) -> list[dict]:
     return [with_live_status(order) for order in items]
 
 
-@app.get("/admin/orders", dependencies=[Depends(require_pin)])
+@app.get("/admin/orders", dependencies=[Depends(require_admin)])
 def list_orders(
     restaurant: str | None = None,
     status: str | None = Query(default=None, pattern="^(waiting|accepted|expired)$"),
@@ -319,7 +395,7 @@ def list_orders(
     return orders[:limit]
 
 
-@app.get("/admin/reports/summary", dependencies=[Depends(require_pin)])
+@app.get("/admin/reports/summary", dependencies=[Depends(require_admin)])
 def report_summary():
     orders = load_orders()
     names = {r["id"]: f'{r.get("emoji", "")} {r["name"]}'.strip() for r in containers["restaurants"].read_all_items()}

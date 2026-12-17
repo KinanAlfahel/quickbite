@@ -1,165 +1,184 @@
 import { useState } from "react";
-import {
-  ScrollView, View, Text, TextInput, Pressable, ActivityIndicator, RefreshControl, StyleSheet,
-} from "react-native";
-import useRestaurants from "../useRestaurants";
-import { placeOrder } from "../api";
+import { ScrollView, View, Text, TextInput, Pressable, StyleSheet } from "react-native";
+import * as WebBrowser from "expo-web-browser";
+import { exchangeCodeAsync, makeRedirectUri, useAuthRequest, useAutoDiscovery } from "expo-auth-session";
+import { adminMe } from "../api";
+import { AUTH_MODE, ENTRA_API_CLIENT_ID, ENTRA_MOBILE_CLIENT_ID, ENTRA_TENANT_ID } from "../config";
+import { Button, Chip, ui } from "./management/ui";
+import DriversSection from "./management/DriversSection";
+import RestaurantsSection from "./management/RestaurantsSection";
+import OrdersSection from "./management/OrdersSection";
+import ReportsSection from "./management/ReportsSection";
 
-export default function CustomerScreen() {
-  const { restaurants, loading: loadingRestaurants, error: restaurantsError, reload } = useRestaurants();
-  const [restaurantId, setRestaurantId] = useState(null);
-  const [quantities, setQuantities] = useState({});
-  const [customerName, setCustomerName] = useState("");
-  const [address, setAddress] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState(null);
+WebBrowser.maybeCompleteAuthSession(); // closes the sign-in browser tab when Microsoft redirects back
+
+const redirectUri = makeRedirectUri({ path: "auth" });
+const SCOPES = [`api://${ENTRA_API_CLIENT_ID}/Manage`, "openid", "profile", "offline_access"];
+const USE_ENTRA = AUTH_MODE === "entra" || AUTH_MODE === "both";
+const USE_PIN = AUTH_MODE === "pin" || AUTH_MODE === "both";
+
+const SECTIONS = [
+  { key: "drivers", label: "🛵 Drivers" },
+  { key: "restaurants", label: "🍽️ Restaurants" },
+  { key: "orders", label: "🧾 Orders" },
+  { key: "reports", label: "📊 Reports" },
+];
+
+// ---------- Option 1: Sign in with Microsoft (Entra ID, authorization code + PKCE) ----------
+function EntraLogin({ onSignedIn }) {
+  const discovery = useAutoDiscovery(`https://login.microsoftonline.com/${ENTRA_TENANT_ID}/v2.0`);
+  const [request, , promptAsync] = useAuthRequest(
+    { clientId: ENTRA_MOBILE_CLIENT_ID, scopes: SCOPES, redirectUri, extraParams: { prompt: "select_account" } },
+    discovery
+  );
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  // Until the customer picks one, use the first restaurant in the list
-  const restaurant = restaurants.find((r) => r.id === restaurantId) || restaurants[0];
-
-  function chooseRestaurant(id) {
-    setRestaurantId(id);
-    setQuantities({}); // new menu, so empty the basket
-    setResult(null);
+  async function signIn() {
     setError("");
-  }
-
-  function changeQuantity(item, delta) {
-    setQuantities((current) => {
-      const next = Math.min(20, Math.max(0, (current[item] || 0) + delta));
-      return { ...current, [item]: next };
-    });
-  }
-
-  const items = Object.entries(quantities)
-    .filter(([, quantity]) => quantity > 0)
-    .map(([name, quantity]) => ({ name, quantity }));
-
-  async function submit() {
-    setError("");
-    setResult(null);
-    if (!restaurant) {
-      setError("No restaurants available yet.");
-      return;
-    }
-    if (!customerName.trim() || !address.trim()) {
-      setError("Please enter your name and delivery address.");
-      return;
-    }
-    if (items.length === 0) {
-      setError("Please add at least one item.");
-      return;
-    }
-    setLoading(true);
+    setBusy(true);
     try {
-      const order = await placeOrder({
-        restaurant: restaurant.id,
-        customer_name: customerName.trim(),
-        delivery_address: address.trim(),
-        items,
-      });
-      setResult(order);
-      setQuantities({});
+      const result = await promptAsync();
+      if (result.type !== "success") {
+        if (result.type === "error") setError(result.params?.error_description || "Sign-in failed.");
+        return; // cancelled or closed
+      }
+      const tokens = await exchangeCodeAsync(
+        {
+          clientId: ENTRA_MOBILE_CLIENT_ID,
+          code: result.params.code,
+          redirectUri,
+          extraParams: { code_verifier: request.codeVerifier },
+        },
+        discovery
+      );
+      await onSignedIn({ token: tokens.accessToken });
     } catch (e) {
       setError(e.message);
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   }
 
   return (
-    <ScrollView
-      contentContainerStyle={styles.container}
-      keyboardShouldPersistTaps="handled"
-      refreshControl={<RefreshControl refreshing={loadingRestaurants} onRefresh={reload} colors={[THEME]} />}
-    >
-      <Text style={styles.heading}>1. Choose a restaurant</Text>
-      <Text style={styles.hint}>Pull down to refresh the restaurant list.</Text>
-      {restaurantsError ? <Text style={styles.error}>⚠️ {restaurantsError}</Text> : null}
-      {!loadingRestaurants && !restaurantsError && restaurants.length === 0 ? (
-        <Text style={styles.hint}>No restaurants yet.</Text>
-      ) : null}
-
-      <View style={styles.row}>
-        {restaurants.map((r) => {
-          const active = restaurant && r.id === restaurant.id;
-          return (
-            <Pressable key={r.id} onPress={() => chooseRestaurant(r.id)} style={[styles.chip, active && styles.chipActive]}>
-              <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                {r.emoji} {r.name}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      {restaurant ? (
-        <>
-          <Text style={styles.heading}>2. Add items</Text>
-          {restaurant.menu.map((item) => (
-            <View key={item} style={styles.menuRow}>
-              <Text style={styles.menuItem}>{item}</Text>
-              <View style={styles.stepper}>
-                <Pressable onPress={() => changeQuantity(item, -1)} style={styles.stepButton}>
-                  <Text style={styles.stepText}>−</Text>
-                </Pressable>
-                <Text style={styles.quantity}>{quantities[item] || 0}</Text>
-                <Pressable onPress={() => changeQuantity(item, 1)} style={styles.stepButton}>
-                  <Text style={styles.stepText}>+</Text>
-                </Pressable>
-              </View>
-            </View>
-          ))}
-        </>
-      ) : null}
-
-      <Text style={styles.heading}>3. Your details</Text>
-      <TextInput style={styles.input} placeholder="Your name" value={customerName} onChangeText={setCustomerName} />
-      <TextInput style={styles.input} placeholder="Delivery address" value={address} onChangeText={setAddress} />
-
-      <Pressable onPress={submit} disabled={loading} style={[styles.button, loading && styles.buttonDisabled]}>
-        {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Place order</Text>}
-      </Pressable>
-
-      {error ? <Text style={styles.error}>⚠️ {error}</Text> : null}
-
-      {result ? (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>✅ Order placed!</Text>
-          <Text>Restaurant: {result.restaurant}</Text>
-          <Text>Status: {result.status}</Text>
-          <Text selectable>Order ID: {result.order_id}</Text>
-          <Text style={styles.cardNote}>Sent to Service Bus — waiting for a driver 🛵</Text>
-        </View>
-      ) : null}
-    </ScrollView>
+    <View>
+      <Text style={[ui.hint, styles.center]}>Managers: sign in with your Microsoft account</Text>
+      <Button label="Sign in with Microsoft" onPress={signIn} busy={busy} disabled={!request} />
+      {error ? <Text style={ui.error}>⚠️ {error}</Text> : null}
+      <Text selectable style={[ui.small, styles.redirect]}>Redirect URI: {redirectUri}</Text>
+    </View>
   );
 }
 
-const THEME = "#355E3B";
+// ---------- Option 2: admin PIN ----------
+function PinLogin({ onSignedIn }) {
+  const [pinInput, setPinInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function unlock() {
+    setError("");
+    setBusy(true);
+    try {
+      await onSignedIn({ pin: pinInput });
+      setPinInput("");
+    } catch (e) {
+      setError(e.status === 401 ? "Wrong PIN. Try again." : e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <View>
+      <Text style={[ui.hint, styles.center]}>Enter the admin PIN</Text>
+      <TextInput
+        style={[ui.input, styles.pinInput]}
+        value={pinInput}
+        onChangeText={setPinInput}
+        placeholder="••••"
+        keyboardType="number-pad"
+        secureTextEntry
+        maxLength={8}
+        onSubmitEditing={unlock}
+      />
+      <Button label="Unlock with PIN" onPress={unlock} busy={busy} color="#495057" />
+      {error ? <Text style={ui.error}>⚠️ {error}</Text> : null}
+    </View>
+  );
+}
+
+// ---------- The Manage tab ----------
+export default function ManagementScreen() {
+  const [auth, setAuth] = useState(null); // { token } or { pin }
+  const [user, setUser] = useState(null);
+  const [section, setSection] = useState("drivers");
+
+  // Ask the API "who am I?": this also checks the token/PIN and the Manager role (403 if missing)
+  async function onSignedIn(credential) {
+    const me = await adminMe(credential);
+    setUser(me);
+    setAuth(credential);
+  }
+
+  function signOut() {
+    setAuth(null);
+    setUser(null);
+  }
+
+  if (!auth) {
+    return (
+      <ScrollView contentContainerStyle={styles.lockScreen} keyboardShouldPersistTaps="handled">
+        <Text style={styles.lockIcon}>🔐</Text>
+        <Text style={styles.lockTitle}>Management</Text>
+        {USE_ENTRA && <EntraLogin onSignedIn={onSignedIn} />}
+        {USE_ENTRA && USE_PIN && <Text style={styles.or}>— or —</Text>}
+        {USE_PIN && <PinLogin onSignedIn={onSignedIn} />}
+      </ScrollView>
+    );
+  }
+
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.userBar}>
+        <Text style={styles.userText}>👤 {user?.name || "Manager"}</Text>
+        <Pressable onPress={signOut}>
+          <Text style={styles.signOut}>{auth.token ? "Sign out" : "🔒 Lock"}</Text>
+        </Pressable>
+      </View>
+      <View style={styles.sectionBar}>
+        {SECTIONS.map((s) => (
+          <Chip key={s.key} label={s.label} active={section === s.key} onPress={() => setSection(s.key)} />
+        ))}
+      </View>
+
+      {/* "pin" prop = the sign-in (token or PIN); the sections just pass it on to api.js */}
+      <View style={{ flex: 1 }}>
+        {section === "drivers" && <DriversSection pin={auth} />}
+        {section === "restaurants" && <RestaurantsSection pin={auth} />}
+        {section === "orders" && <OrdersSection pin={auth} />}
+        {section === "reports" && <ReportsSection pin={auth} />}
+      </View>
+    </View>
+  );
+}
 
 const styles = StyleSheet.create({
-  container: { padding: 16, paddingBottom: 40 },
-  heading: { fontSize: 16, fontWeight: "bold", marginTop: 16, marginBottom: 8 },
-  hint: { color: "#888", fontSize: 12, marginBottom: 8 },
-  row: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  chip: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: THEME },
-  chipActive: { backgroundColor: THEME },
-  chipText: { color: THEME },
-  chipTextActive: { color: "#fff", fontWeight: "bold" },
-  menuRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: "#eee" },
-  menuItem: { fontSize: 15 },
-  stepper: { flexDirection: "row", alignItems: "center" },
-  stepButton: { width: 34, height: 34, borderRadius: 17, backgroundColor: "#f1f1f1", alignItems: "center", justifyContent: "center" },
-  stepText: { fontSize: 20 },
-  quantity: { width: 32, textAlign: "center", fontSize: 16 },
-  input: { borderWidth: 1, borderColor: "#ccc", borderRadius: 8, padding: 10, marginBottom: 10, backgroundColor: "#fff" },
-  button: { backgroundColor: THEME, padding: 14, borderRadius: 8, alignItems: "center", marginTop: 8 },
-  buttonDisabled: { opacity: 0.6 },
-  buttonText: { color: "#fff", fontWeight: "bold", fontSize: 16 },
-  error: { color: "#c92a2a", marginTop: 12 },
-  card: { marginTop: 16, padding: 14, borderRadius: 8, backgroundColor: "#ebfbee", gap: 4 },
-  cardTitle: { fontWeight: "bold", fontSize: 16, marginBottom: 4 },
-  cardNote: { marginTop: 6, color: "#555" },
+  lockScreen: { flexGrow: 1, padding: 32, justifyContent: "center" },
+  lockIcon: { fontSize: 48, textAlign: "center" },
+  lockTitle: { fontSize: 22, fontWeight: "bold", textAlign: "center", marginVertical: 8 },
+  center: { textAlign: "center" },
+  or: { textAlign: "center", color: "#888", marginVertical: 20 },
+  pinInput: { fontSize: 24, textAlign: "center", letterSpacing: 8 },
+  redirect: { marginTop: 10, textAlign: "center" },
+  userBar: {
+    flexDirection: "row", justifyContent: "space-between", alignItems: "center",
+    paddingHorizontal: 12, paddingVertical: 8, backgroundColor: "#f1f3f5",
+  },
+  userText: { fontWeight: "bold" },
+  signOut: { color: "#c92a2a", fontWeight: "bold" },
+  sectionBar: {
+    flexDirection: "row", flexWrap: "wrap", gap: 6, padding: 10,
+    backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#eee",
+  },
 });

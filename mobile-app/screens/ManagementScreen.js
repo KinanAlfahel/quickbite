@@ -1,94 +1,177 @@
 import { useState } from "react";
 import { View, Text, TextInput, Pressable, StyleSheet } from "react-native";
-import { adminLogin } from "../api";
+import * as WebBrowser from "expo-web-browser";
+import { exchangeCodeAsync, makeRedirectUri, useAuthRequest, useAutoDiscovery } from "expo-auth-session";
+import { adminMe } from "../api";
+import { AUTH_MODE, ENTRA_API_CLIENT_ID, ENTRA_MOBILE_CLIENT_ID, ENTRA_TENANT_ID } from "../config";
 import { Button, Chip, ui } from "./management/ui";
 import DriversSection from "./management/DriversSection";
 import RestaurantsSection from "./management/RestaurantsSection";
 import OrdersSection from "./management/OrdersSection";
 import ReportsSection from "./management/ReportsSection";
 
+WebBrowser.maybeCompleteAuthSession(); // closes the sign-in browser tab when Microsoft redirects back
+
+const redirectUri = makeRedirectUri({ path: "auth" });
+const SCOPES = [`api://${ENTRA_API_CLIENT_ID}/Manage`, "openid", "profile", "offline_access"];
+
 const SECTIONS = [
-    { key: "drivers", label: "🛵 Drivers" },
-    { key: "restaurants", label: "🍽️ Restaurants" },
-    { key: "orders", label: "🧾 Orders" },
-    { key: "reports", label: "📊 Reports" },
+  { key: "drivers", label: "🛵 Drivers" },
+  { key: "restaurants", label: "🍽️ Restaurants" },
+  { key: "orders", label: "🧾 Orders" },
+  { key: "reports", label: "📊 Reports" },
 ];
 
+// ---------- Sign in with Microsoft (Entra ID, authorization code + PKCE) ----------
+function EntraLogin({ onSignedIn }) {
+  const discovery = useAutoDiscovery(`https://login.microsoftonline.com/${ENTRA_TENANT_ID}/v2.0`);
+  const [request, , promptAsync] = useAuthRequest(
+    { clientId: ENTRA_MOBILE_CLIENT_ID, scopes: SCOPES, redirectUri, extraParams: { prompt: "select_account" } },
+    discovery
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function signIn() {
+    setError("");
+    setBusy(true);
+    try {
+      const result = await promptAsync();
+      if (result.type !== "success") {
+        if (result.type === "error") setError(result.params?.error_description || "Sign-in failed.");
+        return; // cancelled or closed
+      }
+      const tokens = await exchangeCodeAsync(
+        {
+          clientId: ENTRA_MOBILE_CLIENT_ID,
+          code: result.params.code,
+          redirectUri,
+          extraParams: { code_verifier: request.codeVerifier },
+        },
+        discovery
+      );
+      await onSignedIn({ token: tokens.accessToken });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <View style={styles.lockScreen}>
+      <Text style={styles.lockIcon}>🔐</Text>
+      <Text style={styles.lockTitle}>Management</Text>
+      <Text style={[ui.hint, styles.center]}>Managers sign in with their Microsoft account</Text>
+      <Button label="Sign in with Microsoft" onPress={signIn} busy={busy} disabled={!request} />
+      {error ? <Text style={ui.error}>⚠️ {error}</Text> : null}
+      <Text selectable style={[ui.small, styles.redirect]}>Redirect URI: {redirectUri}</Text>
+    </View>
+  );
+}
+
+// ---------- PIN (local demo, AUTH_MODE = "pin") ----------
+function PinLogin({ onSignedIn }) {
+  const [pinInput, setPinInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function unlock() {
+    setError("");
+    setBusy(true);
+    try {
+      await onSignedIn({ pin: pinInput });
+      setPinInput("");
+    } catch (e) {
+      setError(e.status === 401 ? "Wrong PIN. Try again." : e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <View style={styles.lockScreen}>
+      <Text style={styles.lockIcon}>🔒</Text>
+      <Text style={styles.lockTitle}>Management</Text>
+      <Text style={[ui.hint, styles.center]}>Enter the admin PIN to continue</Text>
+      <TextInput
+        style={[ui.input, styles.pinInput]}
+        value={pinInput}
+        onChangeText={setPinInput}
+        placeholder="••••"
+        keyboardType="number-pad"
+        secureTextEntry
+        maxLength={8}
+        onSubmitEditing={unlock}
+      />
+      <Button label="Unlock" onPress={unlock} busy={busy} />
+      {error ? <Text style={ui.error}>⚠️ {error}</Text> : null}
+    </View>
+  );
+}
+
+// ---------- The Manage tab ----------
 export default function ManagementScreen() {
-    const [pin, setPin] = useState(null);
-    const [pinInput, setPinInput] = useState("");
-    const [section, setSection] = useState("drivers");
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState("");
+  const [auth, setAuth] = useState(null); // { token } or { pin }
+  const [user, setUser] = useState(null);
+  const [section, setSection] = useState("drivers");
 
-    async function unlock() {
-        setError("");
-        setBusy(true);
-        try {
-            await adminLogin(pinInput);
-            setPin(pinInput);
-            setPinInput("");
-        } catch (e) {
-            setError(e.status === 401 ? "Wrong PIN. Try again." : e.message);
-        } finally {
-            setBusy(false);
-        }
-    }
+  // Ask the API "who am I?": this also checks the token/PIN and the Manager role (403 if missing)
+  async function onSignedIn(credential) {
+    const me = await adminMe(credential);
+    setUser(me);
+    setAuth(credential);
+  }
 
-    // ---- Locked: show the PIN screen ----
-    if (!pin) {
-        return (
-            <View style={styles.lockScreen}>
-                <Text style={styles.lockIcon}>🔒</Text>
-                <Text style={styles.lockTitle}>Management</Text>
-                <Text style={ui.hint}>Enter the admin PIN to continue</Text>
-                <TextInput
-                    style={[ui.input, styles.pinInput]}
-                    value={pinInput}
-                    onChangeText={setPinInput}
-                    placeholder="••••"
-                    keyboardType="number-pad"
-                    secureTextEntry
-                    maxLength={8}
-                    onSubmitEditing={unlock}
-                />
-                <Button label="Unlock" onPress={unlock} busy={busy} />
-                {error ? <Text style={ui.error}>⚠️ {error}</Text> : null}
-            </View>
-        );
-    }
+  function signOut() {
+    setAuth(null);
+    setUser(null);
+  }
 
-    // ---- Unlocked: section buttons + the chosen section ----
-    return (
-        <View style={{ flex: 1 }}>
-            <View style={styles.sectionBar}>
-                {SECTIONS.map((s) => (
-                    <Chip key={s.key} label={s.label} active={section === s.key} onPress={() => setSection(s.key)} />
-                ))}
-                <Pressable onPress={() => setPin(null)} style={styles.lockButton}>
-                    <Text>🔒 Lock</Text>
-                </Pressable>
-            </View>
+  if (!auth) {
+    return AUTH_MODE === "entra" ? <EntraLogin onSignedIn={onSignedIn} /> : <PinLogin onSignedIn={onSignedIn} />;
+  }
 
-            <View style={{ flex: 1 }}>
-                {section === "drivers" && <DriversSection pin={pin} />}
-                {section === "restaurants" && <RestaurantsSection pin={pin} />}
-                {section === "orders" && <OrdersSection pin={pin} />}
-                {section === "reports" && <ReportsSection pin={pin} />}
-            </View>
-        </View>
-    );
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.userBar}>
+        <Text style={styles.userText}>👤 {user?.name || "Manager"}</Text>
+        <Pressable onPress={signOut}>
+          <Text style={styles.signOut}>{AUTH_MODE === "entra" ? "Sign out" : "🔒 Lock"}</Text>
+        </Pressable>
+      </View>
+      <View style={styles.sectionBar}>
+        {SECTIONS.map((s) => (
+          <Chip key={s.key} label={s.label} active={section === s.key} onPress={() => setSection(s.key)} />
+        ))}
+      </View>
+
+      {/* "pin" prop = the sign-in (token or PIN); the sections just pass it on to api.js */}
+      <View style={{ flex: 1 }}>
+        {section === "drivers" && <DriversSection pin={auth} />}
+        {section === "restaurants" && <RestaurantsSection pin={auth} />}
+        {section === "orders" && <OrdersSection pin={auth} />}
+        {section === "reports" && <ReportsSection pin={auth} />}
+      </View>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
-    lockScreen: { flex: 1, padding: 32, justifyContent: "center" },
-    lockIcon: { fontSize: 48, textAlign: "center" },
-    lockTitle: { fontSize: 22, fontWeight: "bold", textAlign: "center", marginVertical: 8 },
-    pinInput: { fontSize: 24, textAlign: "center", letterSpacing: 8 },
-    sectionBar: {
-        flexDirection: "row", flexWrap: "wrap", gap: 6, padding: 10,
-        backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#eee",
-    },
-    lockButton: { paddingVertical: 8, paddingHorizontal: 10 },
-    soon: { textAlign: "center", marginTop: 40, color: "#888" },
+  lockScreen: { flex: 1, padding: 32, justifyContent: "center" },
+  lockIcon: { fontSize: 48, textAlign: "center" },
+  lockTitle: { fontSize: 22, fontWeight: "bold", textAlign: "center", marginVertical: 8 },
+  center: { textAlign: "center" },
+  pinInput: { fontSize: 24, textAlign: "center", letterSpacing: 8 },
+  redirect: { marginTop: 24, textAlign: "center" },
+  userBar: {
+    flexDirection: "row", justifyContent: "space-between", alignItems: "center",
+    paddingHorizontal: 12, paddingVertical: 8, backgroundColor: "#f1f3f5",
+  },
+  userText: { fontWeight: "bold" },
+  signOut: { color: "#c92a2a", fontWeight: "bold" },
+  sectionBar: {
+    flexDirection: "row", flexWrap: "wrap", gap: 6, padding: 10,
+    backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#eee",
+  },
 });

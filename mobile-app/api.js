@@ -63,7 +63,8 @@ export function getRestaurants() {
 
 
 // ---- Management API: admin (needs the PIN) ----
-const adminHeaders = (pin) => ({ "X-Admin-Pin": pin });
+// auth = { token } when signed in with Microsoft Entra ID, or { pin } in PIN mode
+const adminHeaders = (auth) => (auth.token ? { Authorization: `Bearer ${auth.token}` } : { "X-Admin-Pin": auth.pin });
 
 export function adminLogin(pin) {
   return request(`${MANAGEMENT_API}/admin/login`, { method: "POST", headers: adminHeaders(pin) });
@@ -111,4 +112,9 @@ export function adminListOrders(pin, filters = {}) {
 
 export function adminReport(pin) {
   return request(`${MANAGEMENT_API}/admin/reports/summary`, { headers: adminHeaders(pin) });
+}
+
+
+export function adminMe(auth) {
+  return request(`${MANAGEMENT_API}/admin/me`, { headers: adminHeaders(auth) });
 }

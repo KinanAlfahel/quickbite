@@ -86,11 +86,14 @@ services:
       COSMOS_ENDPOINT: "http://cosmosdb-emulator:8081"
       COSMOS_DATABASE: "quickbite"
       ADMIN_PIN: ${ADMIN_PIN}
+      AUTH_MODE: ${AUTH_MODE:-pin}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
+      ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID:-}
       SERVICEBUS_CONFIG_PATH: "/config/servicebus-config.json"
     volumes:
       - ./servicebus-config.json:/config/servicebus-config.json
     depends_on:
       - servicebus
       - cosmosdb
-      
+
     restart: on-failure
