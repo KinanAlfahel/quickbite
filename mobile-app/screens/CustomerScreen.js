@@ -1,9 +1,14 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ScrollView, View, Text, TextInput, Pressable, ActivityIndicator, RefreshControl, StyleSheet,
 } from "react-native";
 import useRestaurants from "../useRestaurants";
-import { getOrderNotifications, placeOrder } from "../api";
+import { getCustomerOrders, placeOrder } from "../api";
+
+const STATUS_TEXT = {
+  waiting: "⏳ Waiting for a driver…",
+  expired: "❌ No driver took this order in time (expired)",
+};
 
 export default function CustomerScreen() {
   const { restaurants, loading: loadingRestaurants, error: restaurantsError, reload } = useRestaurants();
@@ -14,12 +19,35 @@ export default function CustomerScreen() {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
-  const [myOrders, setMyOrders] = useState([]); // orders placed from this phone
-  const [updates, setUpdates] = useState({}); // order_id -> notifications
-  const [checking, setChecking] = useState(false);
+  const [myOrders, setMyOrders] = useState([]); // orders of the customer named in "Your name"
+  const [loadingOrders, setLoadingOrders] = useState(false);
+
+  const name = customerName.trim();
 
   // Until the customer picks one, use the first restaurant in the list
   const restaurant = restaurants.find((r) => r.id === restaurantId) || restaurants[0];
+
+  const loadMyOrders = useCallback(async (forName) => {
+    if (!forName) {
+      setMyOrders([]);
+      return;
+    }
+    setLoadingOrders(true);
+    try {
+      setMyOrders(await getCustomerOrders(forName));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoadingOrders(false);
+    }
+  }, []);
+
+  // A different customer name = that customer's own orders (waits until typing pauses)
+  useEffect(() => {
+    setResult(null);
+    const timer = setTimeout(() => loadMyOrders(name), 600);
+    return () => clearTimeout(timer);
+  }, [name, loadMyOrders]);
 
   function chooseRestaurant(id) {
     setRestaurantId(id);
@@ -37,7 +65,7 @@ export default function CustomerScreen() {
 
   const items = Object.entries(quantities)
     .filter(([, quantity]) => quantity > 0)
-    .map(([name, quantity]) => ({ name, quantity }));
+    .map(([itemName, quantity]) => ({ name: itemName, quantity }));
 
   async function submit() {
     setError("");
@@ -46,7 +74,7 @@ export default function CustomerScreen() {
       setError("No restaurants available yet.");
       return;
     }
-    if (!customerName.trim() || !address.trim()) {
+    if (!name || !address.trim()) {
       setError("Please enter your name and delivery address.");
       return;
     }
@@ -58,46 +86,37 @@ export default function CustomerScreen() {
     try {
       const order = await placeOrder({
         restaurant: restaurant.id,
-        customer_name: customerName.trim(),
+        customer_name: name,
         delivery_address: address.trim(),
         items,
       });
       setResult(order);
-      setMyOrders((current) => [order, ...current].slice(0, 10));
       setQuantities({});
+      // The archive Function saves the order to Cosmos DB within a moment, then it shows in "My orders"
+      setTimeout(() => loadMyOrders(name), 2000);
     } catch (e) {
       setError(e.message);
     } finally {
       setLoading(false);
     }
   }
-  async function checkUpdates() {
-    setChecking(true);
-    setError("");
-    try {
-      const entries = await Promise.all(
-        myOrders.map(async (o) => [o.order_id, await getOrderNotifications(o.order_id)])
-      );
-      setUpdates(Object.fromEntries(entries));
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setChecking(false);
-    }
-  }
+
   return (
     <ScrollView
       contentContainerStyle={styles.container}
       keyboardShouldPersistTaps="handled"
       refreshControl={<RefreshControl refreshing={loadingRestaurants} onRefresh={reload} colors={[THEME]} />}
     >
-      <Text style={styles.heading}>1. Choose a restaurant</Text>
+      <Text style={styles.heading}>1. Your details</Text>
+      <TextInput style={styles.input} placeholder="Your name" value={customerName} onChangeText={setCustomerName} />
+      <TextInput style={styles.input} placeholder="Delivery address" value={address} onChangeText={setAddress} />
+
+      <Text style={styles.heading}>2. Choose a restaurant</Text>
       <Text style={styles.hint}>Pull down to refresh the restaurant list.</Text>
       {restaurantsError ? <Text style={styles.error}>⚠️ {restaurantsError}</Text> : null}
       {!loadingRestaurants && !restaurantsError && restaurants.length === 0 ? (
         <Text style={styles.hint}>No restaurants yet.</Text>
       ) : null}
-
       <View style={styles.row}>
         {restaurants.map((r) => {
           const active = restaurant && r.id === restaurant.id;
@@ -113,7 +132,7 @@ export default function CustomerScreen() {
 
       {restaurant ? (
         <>
-          <Text style={styles.heading}>2. Add items</Text>
+          <Text style={styles.heading}>3. Add items</Text>
           {restaurant.menu.map((item) => (
             <View key={item} style={styles.menuRow}>
               <Text style={styles.menuItem}>{item}</Text>
@@ -131,10 +150,6 @@ export default function CustomerScreen() {
         </>
       ) : null}
 
-      <Text style={styles.heading}>3. Your details</Text>
-      <TextInput style={styles.input} placeholder="Your name" value={customerName} onChangeText={setCustomerName} />
-      <TextInput style={styles.input} placeholder="Delivery address" value={address} onChangeText={setAddress} />
-
       <Pressable onPress={submit} disabled={loading} style={[styles.button, loading && styles.buttonDisabled]}>
         {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Place order</Text>}
       </Pressable>
@@ -145,36 +160,44 @@ export default function CustomerScreen() {
         <View style={styles.card}>
           <Text style={styles.cardTitle}>✅ Order placed!</Text>
           <Text>Restaurant: {result.restaurant}</Text>
-          <Text>Status: {result.status}</Text>
           <Text selectable>Order ID: {result.order_id}</Text>
           <Text style={styles.cardNote}>Sent to Service Bus — waiting for a driver 🛵</Text>
         </View>
       ) : null}
-            {myOrders.length > 0 ? (
+
+      <Text style={styles.heading}>4. My orders{name ? ` (${name})` : ""}</Text>
+      {!name ? (
+        <Text style={styles.hint}>Type your name above to see your orders.</Text>
+      ) : (
         <>
-          <Text style={styles.heading}>4. My orders</Text>
-          <Pressable onPress={checkUpdates} disabled={checking} style={[styles.button, checking && styles.buttonDisabled]}>
-            {checking ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>🔄 Check for updates</Text>}
+          <Pressable
+            onPress={() => loadMyOrders(name)}
+            disabled={loadingOrders}
+            style={[styles.button, styles.buttonSecondary, loadingOrders && styles.buttonDisabled]}
+          >
+            {loadingOrders ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>🔄 Check for updates</Text>}
           </Pressable>
-          {myOrders.map((o) => {
-            const notes = updates[o.order_id] || [];
-            return (
-              <View key={o.order_id} style={styles.orderCard}>
-                <Text style={styles.cardTitle}>
-                  {o.restaurant} · {o.items.map((i) => `${i.quantity} × ${i.name}`).join(", ")}
-                </Text>
-                {notes.length > 0 ? (
-                  notes.map((n) => (
-                    <Text key={`${n.created_at}-${n.type}`} style={styles.update}>🔔 {n.message}</Text>
-                  ))
-                ) : (
-                  <Text style={styles.hint}>⏳ Waiting for a driver…</Text>
-                )}
-              </View>
-            );
-          })}
+          {!loadingOrders && myOrders.length === 0 ? (
+            <Text style={styles.hint}>No orders yet for {name}.</Text>
+          ) : null}
+          {myOrders.map((o) => (
+            <View key={o.order_id} style={styles.orderCard}>
+              <Text style={styles.cardTitle}>
+                {o.restaurant} · {o.items.map((i) => `${i.quantity} × ${i.name}`).join(", ")}
+              </Text>
+              <Text style={styles.small}>{o.created_at ? new Date(o.created_at).toLocaleString() : ""}</Text>
+              {o.status === "accepted" ? (
+                <Text style={styles.update}>🛵 Accepted by {o.driver_id}</Text>
+              ) : (
+                <Text style={styles.hint}>{STATUS_TEXT[o.status] || o.status}</Text>
+              )}
+              {(o.notifications || []).map((n) => (
+                <Text key={`${n.created_at}-${n.type}`} style={styles.update}>🔔 {n.message}</Text>
+              ))}
+            </View>
+          ))}
         </>
-      ) : null}
+      )}
     </ScrollView>
   );
 }
@@ -185,6 +208,7 @@ const styles = StyleSheet.create({
   container: { padding: 16, paddingBottom: 40 },
   heading: { fontSize: 16, fontWeight: "bold", marginTop: 16, marginBottom: 8 },
   hint: { color: "#888", fontSize: 12, marginBottom: 8 },
+  small: { color: "#888", fontSize: 11 },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   chip: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: THEME },
   chipActive: { backgroundColor: THEME },
@@ -197,12 +221,13 @@ const styles = StyleSheet.create({
   stepText: { fontSize: 20 },
   quantity: { width: 32, textAlign: "center", fontSize: 16 },
   input: { borderWidth: 1, borderColor: "#ccc", borderRadius: 8, padding: 10, marginBottom: 10, backgroundColor: "#fff" },
-  button: { backgroundColor: THEME, padding: 14, borderRadius: 8, alignItems: "center", marginTop: 8 },
+  button: { backgroundColor: THEME, padding: 14, borderRadius: 8, alignItems: "center", marginTop: 12 },
+  buttonSecondary: { backgroundColor: "#495057", marginTop: 0, marginBottom: 6 },
   buttonDisabled: { opacity: 0.6 },
   buttonText: { color: "#fff", fontWeight: "bold", fontSize: 16 },
   error: { color: "#c92a2a", marginTop: 12 },
   card: { marginTop: 16, padding: 14, borderRadius: 8, backgroundColor: "#ebfbee", gap: 4 },
-  cardTitle: { fontWeight: "bold", fontSize: 16, marginBottom: 4 },
+  cardTitle: { fontWeight: "bold", fontSize: 15, marginBottom: 2 },
   cardNote: { marginTop: 6, color: "#555" },
   orderCard: { marginTop: 10, padding: 12, borderRadius: 8, backgroundColor: "#fff", borderWidth: 1, borderColor: "#eee", gap: 4 },
   update: { color: THEME, fontWeight: "bold" },

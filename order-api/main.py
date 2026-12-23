@@ -3,12 +3,12 @@
 import os
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 from azure.cosmos import CosmosClient, PartitionKey
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
 from azure.servicebus.exceptions import MessagingEntityNotFoundError
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 SERVICEBUS_CONNECTION_STRING = os.getenv(
@@ -25,20 +25,24 @@ COSMOS_DATABASE = os.getenv("COSMOS_DATABASE", "quickbite")
 
 servicebus_client = None
 notifications_container = None
+orders_container = None
+ORDER_TTL = timedelta(hours=1)  # same as the Service Bus message time-to-live
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global servicebus_client, notifications_container
+    global servicebus_client, notifications_container, orders_container
     servicebus_client = ServiceBusClient.from_connection_string(SERVICEBUS_CONNECTION_STRING)
     cosmos = CosmosClient(COSMOS_ENDPOINT, credential=COSMOS_KEY, enable_endpoint_discovery=False)
     database = cosmos.create_database_if_not_exists(COSMOS_DATABASE)
     notifications_container = database.create_container_if_not_exists(
         id="notifications", partition_key=PartitionKey(path="/order_id")
     )
+    orders_container = database.create_container_if_not_exists(
+        id="orders", partition_key=PartitionKey(path="/restaurant")
+    )
     yield
     servicebus_client.close()
-
 
 app = FastAPI(title="QuickBite Order API", version="2.0.0", lifespan=lifespan)
 
@@ -106,3 +110,40 @@ def order_notifications(order_id: str):
         partition_key=order_id,  # reads one partition only: fast and cheap
     )
     return sorted(items, key=lambda n: n.get("created_at", ""))
+
+
+
+def customer_status(order: dict) -> str:
+    """waiting / accepted / expired (a 'placed' order older than the 1-hour TTL went to the dead-letter queue)."""
+    if order.get("status") == "accepted":
+        return "accepted"
+    try:
+        placed = datetime.fromisoformat(str(order.get("created_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return "waiting"
+    if placed.tzinfo is None:
+        placed = placed.replace(tzinfo=timezone.utc)
+    return "expired" if datetime.now(timezone.utc) - placed > ORDER_TTL else "waiting"
+
+
+@app.get("/customers/{customer_name}/orders")
+def customer_orders(customer_name: str, limit: int = Query(default=10, ge=1, le=50)):
+    """My orders: this customer's orders, newest first, with status and notifications."""
+    items = orders_container.query_items(
+        query="SELECT * FROM c WHERE c.customer_name = @name",
+        parameters=[{"name": "@name", "value": customer_name.strip()}],
+        enable_cross_partition_query=True,  # orders are partitioned by restaurant
+    )
+    newest_first = sorted(items, key=lambda o: o.get("created_at", ""), reverse=True)[:limit]
+    return [
+        {
+            "order_id": o["order_id"],
+            "restaurant": o["restaurant"],
+            "items": o.get("items", []),
+            "status": customer_status(o),
+            "driver_id": o.get("driver_id"),
+            "created_at": o.get("created_at"),
+            "notifications": order_notifications(o["order_id"]),
+        }
+        for o in newest_first
+    ]

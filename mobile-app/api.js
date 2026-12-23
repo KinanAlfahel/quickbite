@@ -123,3 +123,24 @@ export function adminMe(auth) {
 export function getOrderNotifications(orderId) {
   return request(`${ORDER_API}/orders/${encodeURIComponent(orderId)}/notifications`);
 }
+
+
+export function getCustomerOrders(customerName) {
+  return request(`${ORDER_API}/customers/${encodeURIComponent(customerName)}/orders`);
+}
+
+export function adminUpdateDriver(auth, driverId, restaurants) {
+  return request(`${MANAGEMENT_API}/admin/drivers/${encodeURIComponent(driverId)}`, {
+    method: "PUT",
+    headers: adminHeaders(auth),
+    body: JSON.stringify({ restaurants }),
+  });
+}
+
+export function adminUpdateRestaurant(auth, restaurantId, restaurant) {
+  return request(`${MANAGEMENT_API}/admin/restaurants/${encodeURIComponent(restaurantId)}`, {
+    method: "PUT",
+    headers: adminHeaders(auth),
+    body: JSON.stringify(restaurant),
+  });
+}

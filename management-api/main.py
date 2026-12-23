@@ -460,3 +460,51 @@ def report_summary():
         "by_driver": [{"driver_id": d, "accepted": n} for d, n in by_driver.most_common()],
         "top_items": [{"name": n, "quantity": q} for n, q in items.most_common(5)],
     }
+
+
+
+# ---------- Edit drivers and restaurants ----------
+
+
+class DriverUpdate(BaseModel):
+    restaurants: list[str] = Field(min_length=1)
+
+
+class RestaurantUpdate(BaseModel):
+    name: str = Field(min_length=2, max_length=40)
+    emoji: str = Field(default="🍽️", max_length=8)
+    menu: list[str] = Field(min_length=1, max_length=30)
+
+
+@app.put("/admin/drivers/{driver_id}", dependencies=[Depends(require_admin)])
+def update_driver(driver_id: str, body: DriverUpdate):
+    matches = [d for d in containers["drivers"].read_all_items() if d["id"] == driver_id]
+    if not matches:
+        raise HTTPException(status_code=404, detail=f"Driver '{driver_id}' not found.")
+
+    known = {r["id"] for r in containers["restaurants"].read_all_items()}
+    unknown = [r for r in body.restaurants if r not in known]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown restaurant(s): {', '.join(unknown)}")
+
+    driver = matches[0]
+    driver["restaurants"] = sorted(set(body.restaurants))
+    driver["updated_at"] = now()
+    containers["drivers"].upsert_item(driver)
+    return clean(driver)
+
+
+@app.put("/admin/restaurants/{restaurant_id}", dependencies=[Depends(require_admin)])
+def update_restaurant(restaurant_id: str, body: RestaurantUpdate):
+    """Change name, emoji and menu. The id stays: it is the Service Bus topic name."""
+    matches = [r for r in containers["restaurants"].read_all_items() if r["id"] == restaurant_id]
+    if not matches:
+        raise HTTPException(status_code=404, detail="Restaurant not found.")
+
+    restaurant = matches[0]
+    restaurant["name"] = body.name.strip()
+    restaurant["emoji"] = body.emoji.strip() or "🍽️"
+    restaurant["menu"] = clean_menu(body.menu)
+    restaurant["updated_at"] = now()
+    containers["restaurants"].upsert_item(restaurant)
+    return clean(restaurant)

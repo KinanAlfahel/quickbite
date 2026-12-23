@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ScrollView, View, Text, TextInput, RefreshControl } from "react-native";
-import { adminListRestaurants, adminCreateRestaurant, adminUpdateMenu } from "../../api";
+import { adminCreateRestaurant, adminListRestaurants, adminUpdateRestaurant } from "../../api";
 import { Button, THEME, ui } from "./ui";
 
 // "Margherita\nPepperoni" -> ["Margherita", "Pepperoni"]
@@ -12,9 +12,11 @@ export default function RestaurantsSection({ pin }) {
   const [name, setName] = useState("");
   const [emoji, setEmoji] = useState("");
   const [menuText, setMenuText] = useState("");
-  const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [editText, setEditText] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editEmoji, setEditEmoji] = useState("");
+  const [editMenu, setEditMenu] = useState("");
+  const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -69,19 +71,26 @@ export default function RestaurantsSection({ pin }) {
     setMessage("");
     setError("");
     setEditingId(restaurant.id);
-    setEditText(restaurant.menu.join("\n"));
+    setEditName(restaurant.name);
+    setEditEmoji(restaurant.emoji || "");
+    setEditMenu(restaurant.menu.join("\n"));
   }
 
-  async function saveMenu() {
-    const menu = toMenu(editText);
+  async function saveRestaurant() {
+    const menu = toMenu(editMenu);
+    if (editName.trim().length < 2) {
+      setError("Please enter a restaurant name.");
+      return;
+    }
     if (menu.length === 0) {
       setError("The menu needs at least one item.");
       return;
     }
     setSaving(true);
+    setError("");
     try {
-      await adminUpdateMenu(pin, editingId, menu);
-      setMessage("✅ Menu updated.");
+      await adminUpdateRestaurant(pin, editingId, { name: editName.trim(), emoji: editEmoji.trim() || "🍽️", menu });
+      setMessage("✅ Restaurant updated.");
       setEditingId(null);
       await load();
     } catch (e) {
@@ -115,25 +124,18 @@ export default function RestaurantsSection({ pin }) {
       <Text style={ui.hint}>Pull down to refresh. New restaurants turn active after a Service Bus restart.</Text>
       {restaurants.map((r) => (
         <View key={r.id} style={ui.card}>
-          <Text style={ui.cardTitle}>
-            {r.emoji} {r.name}
-          </Text>
-          <Text style={[ui.badge, { backgroundColor: r.status === "active" ? THEME : "#f08c00" }]}>
-            {r.status === "active" ? "✅ active" : "⏳ waiting for restart"}
-          </Text>
-          <Text style={ui.small}>Topic: {r.id}</Text>
-
           {editingId === r.id ? (
             <>
-              <TextInput
-                style={[ui.input, ui.inputMultiline, { marginTop: 8 }]}
-                multiline
-                value={editText}
-                onChangeText={setEditText}
-              />
+              <Text style={ui.hint}>Name</Text>
+              <TextInput style={ui.input} value={editName} onChangeText={setEditName} />
+              <Text style={ui.hint}>Emoji</Text>
+              <TextInput style={ui.input} value={editEmoji} onChangeText={setEditEmoji} />
+              <Text style={ui.hint}>Menu (one item per line)</Text>
+              <TextInput style={[ui.input, ui.inputMultiline]} multiline value={editMenu} onChangeText={setEditMenu} />
+              <Text style={ui.small}>Topic {r.id} stays the same.</Text>
               <View style={ui.row}>
                 <View style={{ flex: 1 }}>
-                  <Button label="Save menu" onPress={saveMenu} busy={saving} small />
+                  <Button label="Save" onPress={saveRestaurant} busy={saving} small />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Button label="Cancel" onPress={() => setEditingId(null)} color="#868e96" small />
@@ -142,8 +144,15 @@ export default function RestaurantsSection({ pin }) {
             </>
           ) : (
             <>
+              <Text style={ui.cardTitle}>
+                {r.emoji} {r.name}
+              </Text>
+              <Text style={[ui.badge, { backgroundColor: r.status === "active" ? THEME : "#f08c00" }]}>
+                {r.status === "active" ? "✅ active" : "⏳ waiting for restart"}
+              </Text>
+              <Text style={ui.small}>Topic: {r.id}</Text>
               <Text>{r.menu.join("  ·  ")}</Text>
-              <Button label="✏️ Edit menu" onPress={() => startEdit(r)} color="#495057" small />
+              <Button label="✏️ Edit" onPress={() => startEdit(r)} color="#495057" small />
             </>
           )}
         </View>

@@ -340,3 +340,47 @@ def test_creating_a_restaurant_publishes_restaurant_created(client, monkeypatch)
     assert published == [
         ("QuickBite.RestaurantCreated", "restaurants/falafel-stop", {"restaurant_id": "falafel-stop", "name": "Falafel Stop", "menu_items": 2})
     ]
+
+
+
+# ---------- Edit drivers and restaurants ----------
+
+
+def test_update_driver_restaurants(client, db):
+    response = client.put("/admin/drivers/ali", headers=PIN, json={"restaurants": ["pizza-palace", "burger-barn"]})
+    assert response.status_code == 200
+    assert db["drivers"].items["ali"]["restaurants"] == ["burger-barn", "pizza-palace"]  # sorted
+
+
+def test_update_unknown_driver_returns_404(client):
+    response = client.put("/admin/drivers/nobody", headers=PIN, json={"restaurants": ["pizza-palace"]})
+    assert response.status_code == 404
+
+
+def test_update_driver_with_unknown_restaurant_returns_422(client, db):
+    response = client.put("/admin/drivers/ali", headers=PIN, json={"restaurants": ["taco-town"]})
+    assert response.status_code == 422
+    assert db["drivers"].items["ali"]["restaurants"] == ["pizza-palace"]  # unchanged
+
+
+def test_update_restaurant_keeps_its_topic_id(client, db):
+    response = client.put(
+        "/admin/restaurants/pizza-palace",
+        headers=PIN,
+        json={"name": "Pizza Palace Riyadh", "emoji": "🍕", "menu": ["Margherita", "Four Cheese", " Margherita "]},
+    )
+    assert response.status_code == 200
+    saved = db["restaurants"].items["pizza-palace"]  # same id = same Service Bus topic
+    assert saved["name"] == "Pizza Palace Riyadh"
+    assert saved["menu"] == ["Margherita", "Four Cheese"]  # trimmed, no duplicates
+    assert len(db["restaurants"].items) == 2  # nothing added or renamed
+
+
+def test_update_unknown_restaurant_returns_404(client):
+    response = client.put("/admin/restaurants/taco-town", headers=PIN, json={"name": "Taco Town", "menu": ["Taco"]})
+    assert response.status_code == 404
+
+
+def test_edit_endpoints_need_the_pin(client):
+    assert client.put("/admin/drivers/ali", json={"restaurants": ["pizza-palace"]}).status_code == 401
+    assert client.put("/admin/restaurants/pizza-palace", json={"name": "Hacked", "menu": ["X"]}).status_code == 401

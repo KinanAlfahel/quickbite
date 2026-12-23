@@ -60,3 +60,20 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   hidden: { display: "none" },
 });
+
+
+export function adminUpdateDriver(auth, driverId, restaurants) {
+  return request(`${MANAGEMENT_API}/admin/drivers/${encodeURIComponent(driverId)}`, {
+    method: "PUT",
+    headers: adminHeaders(auth),
+    body: JSON.stringify({ restaurants }),
+  });
+}
+
+export function adminUpdateRestaurant(auth, restaurantId, restaurant) {
+  return request(`${MANAGEMENT_API}/admin/restaurants/${encodeURIComponent(restaurantId)}`, {
+    method: "PUT",
+    headers: adminHeaders(auth),
+    body: JSON.stringify(restaurant),
+  });
+}

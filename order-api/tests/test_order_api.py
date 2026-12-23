@@ -1,6 +1,7 @@
 """Unit tests for the Order API. Service Bus is replaced by a fake, so no Docker is needed."""
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import main
 import pytest
@@ -168,3 +169,72 @@ def test_order_notifications_are_returned_oldest_first(client, monkeypatch):
 def test_order_without_notifications_returns_empty_list(client, monkeypatch):
     monkeypatch.setattr(main, "notifications_container", FakeNotifications([]))
     assert client.get("/orders/unknown-order/notifications").json() == []
+
+
+
+# ---------- My orders (per customer) ----------
+
+
+class FakeOrders:
+    def __init__(self, items):
+        self.items = items
+        self.cross_partition = None
+
+    def query_items(self, query, parameters, enable_cross_partition_query=False):
+        self.cross_partition = enable_cross_partition_query
+        name = parameters[0]["value"]
+        return [o for o in self.items if o["customer_name"] == name]
+
+
+def minutes_ago(minutes):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+
+
+def make_customer_order(order_id, customer, created_min_ago, status="placed", driver=None):
+    order = {
+        "order_id": order_id,
+        "restaurant": "pizza-palace",
+        "customer_name": customer,
+        "items": [{"name": "Margherita", "quantity": 1}],
+        "status": status,
+        "created_at": minutes_ago(created_min_ago),
+    }
+    if driver:
+        order["driver_id"] = driver
+    return order
+
+
+def test_customer_sees_only_their_own_orders_newest_first(client, monkeypatch):
+    orders = FakeOrders([
+        make_customer_order("s1", "Sara", 30),
+        make_customer_order("s2", "Sara", 5, status="accepted", driver="sami"),
+        make_customer_order("k1", "Khalid", 1),
+    ])
+    monkeypatch.setattr(main, "orders_container", orders)
+    monkeypatch.setattr(main, "notifications_container", FakeNotifications([
+        {"order_id": "s2", "type": "OrderAccepted", "message": "Accepted by sami", "created_at": minutes_ago(4)},
+    ]))
+
+    response = client.get("/customers/Sara/orders")
+
+    assert response.status_code == 200
+    result = response.json()
+    assert [o["order_id"] for o in result] == ["s2", "s1"]  # only Sara's, newest first
+    assert result[0]["status"] == "accepted"
+    assert result[0]["driver_id"] == "sami"
+    assert [n["message"] for n in result[0]["notifications"]] == ["Accepted by sami"]
+    assert result[1]["status"] == "waiting"
+    assert result[1]["notifications"] == []
+    assert orders.cross_partition is True  # orders are partitioned by restaurant
+
+
+def test_old_unaccepted_order_shows_as_expired(client, monkeypatch):
+    monkeypatch.setattr(main, "orders_container", FakeOrders([make_customer_order("s1", "Sara", 120)]))
+    monkeypatch.setattr(main, "notifications_container", FakeNotifications([]))
+    assert client.get("/customers/Sara/orders").json()[0]["status"] == "expired"
+
+
+def test_customer_without_orders_gets_empty_list(client, monkeypatch):
+    monkeypatch.setattr(main, "orders_container", FakeOrders([]))
+    monkeypatch.setattr(main, "notifications_container", FakeNotifications([]))
+    assert client.get("/customers/Nobody/orders").json() == []

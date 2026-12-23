@@ -54,16 +54,21 @@ export default function DriverScreen() {
     );
   }
 
-  const loadDriver = () =>
+    const loadDriver = () =>
     run("load", async () => {
-              reloadRestaurants();
+      reloadRestaurants();
+      setAccepted(null);
       try {
         const driver = await getDriver(id);
         setSelected(driver.restaurants || []);
-        setMessage(`Welcome back, ${id}! Your restaurants are loaded.`);
+        // Show this driver's waiting orders right away (no Refresh needed)
+        const waiting = toOrderList(await getAvailableOrders(id));
+        setOrders(waiting);
+        setMessage(`Welcome back, ${id}! ${waiting.length} order(s) waiting at your restaurants.`);
       } catch (e) {
         if (e.status === 404) {
           setSelected([]);
+          setOrders(null);
           setMessage(`New driver "${id}" — choose your restaurants and tap Save.`);
         } else {
           throw e;
@@ -71,11 +76,14 @@ export default function DriverScreen() {
       }
     });
 
-  const saveRestaurants = () =>
+   const saveRestaurants = () =>
     run("save", async () => {
       if (selected.length === 0) throw new Error("Choose at least one restaurant.");
       await setDriverRestaurants(id, selected);
-      setMessage("✅ Restaurants saved in Cosmos DB.");
+      // The restaurants changed, so show the orders for the new selection right away
+      const waiting = toOrderList(await getAvailableOrders(id));
+      setOrders(waiting);
+      setMessage(`✅ Restaurants saved. ${waiting.length} order(s) waiting.`);
     });
 
   const refreshOrders = () =>
