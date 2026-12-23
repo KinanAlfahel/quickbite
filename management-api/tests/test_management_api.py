@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import main
 import pytest
-from azure.cosmos.exceptions import CosmosResourceExistsError
+from azure.cosmos.exceptions import CosmosResourceExistsError, CosmosResourceNotFoundError
 from azure.servicebus.exceptions import MessagingEntityNotFoundError
 from fastapi.testclient import TestClient
 
@@ -21,6 +21,12 @@ class FakeContainer:
 
     def read_all_items(self):
         return [dict(item) for item in self.items.values()]
+
+
+    def read_item(self, item, partition_key):
+        if item not in self.items:
+            raise CosmosResourceNotFoundError(status_code=404, message="Not found")
+        return dict(self.items[item])
 
     def create_item(self, body):
         if body["id"] in self.items:
@@ -63,12 +69,60 @@ class FakeReceiver:
         return []
 
 
+class FakeDeadLetter:
+    def __init__(self, order, sequence_number, reason="TTLExpiredException"):
+        self.body = json.dumps(order)
+        self.sequence_number = sequence_number
+        self.dead_letter_reason = reason
+        self.dead_letter_error_description = "Message expired"
+        self.enqueued_time_utc = datetime.now(timezone.utc)
+
+    def __str__(self):
+        return self.body
+
+
+class FakeDeadLetterReceiver(FakeReceiver):
+    def peek_messages(self, max_message_count=1):
+        return list(self.bus.dead_letters.get(self.topic, []))
+
+    def receive_messages(self, max_message_count=1, max_wait_time=None):
+        return list(self.bus.dead_letters.get(self.topic, []))
+
+    def abandon_message(self, message):
+        pass  # stays in the dead-letter queue
+
+    def complete_message(self, message):
+        self.bus.dead_letters[self.topic].remove(message)
+
+
+class FakeSender:
+    def __init__(self, bus, topic):
+        self.bus = bus
+        self.topic = topic
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def send_messages(self, message):
+        self.bus.sent.append((self.topic, message))
+
+
 class FakeServiceBus:
     def __init__(self, live_topics):
         self.live_topics = set(live_topics)
+        self.dead_letters = {}  # topic -> list of FakeDeadLetter
+        self.sent = []  # (topic, message) sent to topics
 
-    def get_subscription_receiver(self, topic_name, subscription_name):
+    def get_subscription_receiver(self, topic_name, subscription_name, sub_queue=None):
+        if sub_queue is not None:
+            return FakeDeadLetterReceiver(self, topic_name)
         return FakeReceiver(self, topic_name)
+
+    def get_topic_sender(self, topic_name):
+        return FakeSender(self, topic_name)
 
 
 # ---------- Helpers ----------
@@ -304,7 +358,7 @@ def test_report_summary(client, with_orders):
     report = client.get("/admin/reports/summary", headers=PIN).json()
 
     assert report["total_orders"] == 4
-    assert report["by_status"] == {"waiting": 1, "accepted": 2, "expired": 1}
+    assert report["by_status"] == {"waiting": 1, "accepted": 2, "expired": 1, "cancelled": 0}
     assert report["acceptance_rate_percent"] == 50.0
     assert report["avg_minutes_to_accept"] == 15.0  # (10 + 20) / 2
 
@@ -384,3 +438,73 @@ def test_update_unknown_restaurant_returns_404(client):
 def test_edit_endpoints_need_the_pin(client):
     assert client.put("/admin/drivers/ali", json={"restaurants": ["pizza-palace"]}).status_code == 401
     assert client.put("/admin/restaurants/pizza-palace", json={"name": "Hacked", "menu": ["X"]}).status_code == 401
+
+
+
+# ---------- Dead-letter handling ----------
+
+
+def dead_letter(bus, restaurant, order_id, sequence_number, customer="Sara"):
+    order = {
+        "order_id": order_id,
+        "restaurant": restaurant,
+        "customer_name": customer,
+        "items": [{"name": "Margherita", "quantity": 1}],
+        "status": "placed",
+        "created_at": minutes_ago(90),  # older than the 1-hour TTL
+    }
+    bus.dead_letters.setdefault(restaurant, []).append(FakeDeadLetter(order, sequence_number))
+    return order
+
+
+def test_dead_letters_are_listed_with_a_readable_reason(client, bus):
+    dead_letter(bus, "pizza-palace", "o9", 42)
+
+    letters = client.get("/admin/dead-letters", headers=PIN).json()
+
+    assert len(letters) == 1
+    assert letters[0]["sequence_number"] == 42
+    assert letters[0]["reason"] == "TTLExpiredException"
+    assert letters[0]["reason_text"].startswith("Expired")
+    assert letters[0]["order"]["order_id"] == "o9"
+    assert len(bus.dead_letters["pizza-palace"]) == 1  # peek only: nothing removed
+
+
+def test_resubmit_sends_the_order_back_and_empties_the_dlq(client, bus, db):
+    order = dead_letter(bus, "pizza-palace", "o9", 42)
+    db["orders"].upsert_item({**order, "id": "o9"})
+
+    response = client.post("/admin/dead-letters/pizza-palace/42/resubmit", headers=PIN)
+
+    assert response.status_code == 200
+    assert bus.dead_letters["pizza-palace"] == []  # completed: gone from the DLQ
+    topic, message = bus.sent[0]
+    assert topic == "pizza-palace"
+    assert message.message_id == "o9"
+    assert db["orders"].items["o9"]["resubmitted_at"]
+    statuses = {o["id"]: o["status"] for o in client.get("/admin/orders", headers=PIN).json()}
+    assert statuses["o9"] == "waiting"  # the resubmit restarted the clock
+
+
+def test_cancel_empties_the_dlq_marks_cancelled_and_publishes_an_event(client, bus, db, monkeypatch):
+    published = []
+    monkeypatch.setattr(main, "publish_event", lambda event_type, subject, data: published.append((event_type, subject, data)))
+    order = dead_letter(bus, "pizza-palace", "o9", 42)
+    db["orders"].upsert_item({**order, "id": "o9"})
+
+    response = client.post("/admin/dead-letters/pizza-palace/42/cancel", headers=PIN)
+
+    assert response.status_code == 200
+    assert bus.dead_letters["pizza-palace"] == []
+    assert bus.sent == []  # NOT sent back to the drivers
+    assert db["orders"].items["o9"]["status"] == "cancelled"
+    assert published[0][0] == "QuickBite.OrderCancelled"
+    assert published[0][2]["order_id"] == "o9"
+    statuses = {o["id"]: o["status"] for o in client.get("/admin/orders", headers=PIN).json()}
+    assert statuses["o9"] == "cancelled"
+
+
+def test_unknown_dead_letter_returns_404(client, bus):
+    dead_letter(bus, "pizza-palace", "o9", 42)
+    assert client.post("/admin/dead-letters/pizza-palace/999/resubmit", headers=PIN).status_code == 404
+    assert len(bus.dead_letters["pizza-palace"]) == 1  # untouched

@@ -126,6 +126,35 @@ def available_orders(driver_id: str):
     return orders
 
 
+def finish_accept(receiver, message, driver_id: str) -> dict:
+    """Shared by both accept endpoints: save as accepted, complete the message, publish OrderAccepted."""
+    order = json.loads(str(message))
+    order.update({
+        "id": order["order_id"],
+        "status": "accepted",
+        "driver_id": driver_id,
+        "accepted_at": now(),
+    })
+    try:
+        containers["orders"].upsert_item(order)
+    except Exception:
+        receiver.abandon_message(message)  # give it back to other drivers
+        raise HTTPException(status_code=503, detail="Could not save the order. It was returned for other drivers.")
+    receiver.complete_message(message)  # removes it from Service Bus: this driver won
+    publish_event(
+        "QuickBite.OrderAccepted",
+        subject=f"orders/{order['order_id']}",
+        data={
+            "order_id": order["order_id"],
+            "restaurant": order["restaurant"],
+            "driver_id": driver_id,
+            "customer_name": order.get("customer_name"),
+            "accepted_at": order["accepted_at"],
+        },
+    )
+    return clean(order)
+
+
 @app.post("/drivers/{driver_id}/accept-next")
 def accept_next(driver_id: str):
     """Competing consumers: receive in peek-lock mode; the first driver to complete the message wins."""
@@ -139,34 +168,36 @@ def accept_next(driver_id: str):
                 messages = receiver.receive_messages(max_message_count=1, max_wait_time=2)
                 if not messages:
                     continue
-                message = messages[0]
-                order = json.loads(str(message))
-                order.update({
-                    "id": order["order_id"],
-                    "status": "accepted",
-                    "driver_id": driver_id,
-                    "accepted_at": now(),
-                })
-                try:
-                    containers["orders"].upsert_item(order)
-                except Exception:
-                    receiver.abandon_message(message)  # give it back to other drivers
-                    raise HTTPException(status_code=503, detail="Could not save the order. It was returned for other drivers.")
-                receiver.complete_message(message)  # removes it from Service Bus: this driver won
-                publish_event(
-                    "QuickBite.OrderAccepted",
-                    subject=f"orders/{order['order_id']}",
-                    data={
-                        "order_id": order["order_id"],
-                        "restaurant": order["restaurant"],
-                        "driver_id": driver_id,
-                        "customer_name": order.get("customer_name"),
-                        "accepted_at": order["accepted_at"],
-                    },
-                )
-                return clean(order)
+                return finish_accept(receiver, messages[0], driver_id)
         except HTTPException:
             raise
         except ServiceBusError:
             continue  # topic not live yet
     raise HTTPException(status_code=404, detail="No orders are waiting at your restaurants right now.")
+
+
+@app.post("/drivers/{driver_id}/accept/{restaurant}/{order_id}")
+def accept_order(driver_id: str, restaurant: str, order_id: str):
+    """The driver picks ONE specific order. Still competing consumers: the first driver to complete it wins."""
+    driver = get_driver(driver_id)
+    if restaurant not in driver["restaurants"]:
+        raise HTTPException(status_code=403, detail=f"You don't deliver for {restaurant}.")
+    try:
+        receiver = servicebus_client.get_subscription_receiver(
+            topic_name=restaurant, subscription_name=DRIVERS_SUBSCRIPTION
+        )
+        with receiver:
+            messages = receiver.receive_messages(max_message_count=20, max_wait_time=2)
+            target = None
+            for message in messages:
+                if target is None and json.loads(str(message)).get("order_id") == order_id:
+                    target = message
+                else:
+                    receiver.abandon_message(message)  # not the chosen one: give it straight back
+            if target is not None:
+                return finish_accept(receiver, target, driver_id)
+    except HTTPException:
+        raise
+    except ServiceBusError:
+        pass
+    raise HTTPException(status_code=409, detail="Too late: this order is no longer available. Another driver may have taken it.")

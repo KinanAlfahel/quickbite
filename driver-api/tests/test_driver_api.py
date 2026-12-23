@@ -289,3 +289,37 @@ def test_event_grid_failure_does_not_break_accepting(client, bus, monkeypatch):
 
     assert response.status_code == 200  # the order is still accepted
     assert len(bus.completed) == 1
+
+
+
+# ---------- Picking a specific order ----------
+
+
+def test_driver_picks_a_specific_order(client, bus):
+    add_driver(client, "sami", ["pizza-palace"])
+    bus.publish("pizza-palace", "Sara")
+    khalid = bus.publish("pizza-palace", "Khalid")
+    bus.publish("pizza-palace", "Noura")
+
+    response = client.post(f"/drivers/sami/accept/pizza-palace/{khalid['order_id']}")
+
+    assert response.status_code == 200
+    assert response.json()["customer_name"] == "Khalid"
+    remaining = sorted(json.loads(str(m))["customer_name"] for m in bus.topics["pizza-palace"])
+    assert remaining == ["Noura", "Sara"]  # the others were given back
+    assert bus.locked == []
+
+
+def test_picking_an_order_already_taken_returns_409(client, bus):
+    add_driver(client, "sami", ["pizza-palace"])
+    add_driver(client, "ali", ["pizza-palace"])
+    order = bus.publish("pizza-palace")
+
+    assert client.post(f"/drivers/ali/accept/pizza-palace/{order['order_id']}").status_code == 200
+    assert client.post(f"/drivers/sami/accept/pizza-palace/{order['order_id']}").status_code == 409  # too late
+
+
+def test_driver_cannot_pick_from_a_restaurant_they_dont_serve(client, bus):
+    add_driver(client, "sami", ["burger-barn"])
+    order = bus.publish("pizza-palace")
+    assert client.post(f"/drivers/sami/accept/pizza-palace/{order['order_id']}").status_code == 403

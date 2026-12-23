@@ -54,6 +54,7 @@ export default function ReportsSection({ pin }) {
     ["Waiting", report.by_status.waiting],
     ["Accepted", report.by_status.accepted],
     ["Expired", report.by_status.expired],
+    ["Cancelled", report.by_status.cancelled ?? 0],
     ["Acceptance", `${report.acceptance_rate_percent}%`],
     ["Avg. accept", report.avg_minutes_to_accept == null ? "—" : `${report.avg_minutes_to_accept} min`],
   ];
@@ -74,8 +75,8 @@ export default function ReportsSection({ pin }) {
 
       <Text style={ui.heading}>Orders by restaurant</Text>
       <View style={styles.legend}>
-        {["accepted", "waiting", "expired"].map((s) => (
-          <Text key={s} style={styles.legendItem}>
+      {["accepted", "waiting", "expired", "cancelled"].map((s) => (
+            <Text key={s} style={styles.legendItem}>
             <Text style={{ color: STATUS_COLORS[s] }}>■</Text> {s}
           </Text>
         ))}
@@ -89,6 +90,7 @@ export default function ReportsSection({ pin }) {
             <View style={{ flex: r.accepted, backgroundColor: STATUS_COLORS.accepted }} />
             <View style={{ flex: r.waiting, backgroundColor: STATUS_COLORS.waiting }} />
             <View style={{ flex: r.expired, backgroundColor: STATUS_COLORS.expired }} />
+            <View style={{ flex: r.cancelled || 0, backgroundColor: STATUS_COLORS.cancelled }} />
           </View>
         </View>
       ))}

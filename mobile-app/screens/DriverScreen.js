@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ScrollView, View, Text, TextInput, Pressable, ActivityIndicator, StyleSheet } from "react-native";
 import useRestaurants from "../useRestaurants";
-import { getDriver, setDriverRestaurants, getAvailableOrders, acceptNextOrder } from "../api";
+import { acceptNextOrder, acceptOrder, getAvailableOrders, getDriver, setDriverRestaurants } from "../api";
 
 // The API may return a list, or an object containing lists — turn it into one simple list
 function toOrderList(data) {
@@ -108,6 +108,24 @@ export default function DriverScreen() {
       }
     });
 
+    
+  const acceptThis = (order) =>
+    run(`accept-${order.order_id}`, async () => {
+      try {
+        const accepted = await acceptOrder(id, order.restaurant, order.order_id);
+        setAccepted(accepted);
+        setMessage("");
+      } catch (e) {
+        if (e.status === 409) {
+          setAccepted(null);
+          setMessage("⏱️ Too late — another driver took that order.");
+        } else {
+          throw e;
+        }
+      }
+      setOrders(toOrderList(await getAvailableOrders(id))); // show the list as it is now
+    });
+
   const Button = ({ name, label, onPress, color }) => (
     <Pressable
       onPress={onPress}
@@ -167,6 +185,7 @@ export default function DriverScreen() {
           <Text>👤 {o.customer_name}</Text>
           <Text>📍 {o.delivery_address}</Text>
           <Text>🧾 {(o.items || []).map((i) => `${i.quantity} × ${i.name}`).join(", ")}</Text>
+          <Button name={`accept-${o.order_id}`} label="✅ Accept this order" onPress={() => acceptThis(o)} color="#2B8A3E" />
         </View>
       ))}
 

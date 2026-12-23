@@ -9,6 +9,7 @@ import DriversSection from "./management/DriversSection";
 import RestaurantsSection from "./management/RestaurantsSection";
 import OrdersSection from "./management/OrdersSection";
 import ReportsSection from "./management/ReportsSection";
+import DeadLettersSection from "./management/DeadLettersSection";
 
 WebBrowser.maybeCompleteAuthSession(); // closes the sign-in browser tab when Microsoft redirects back
 
@@ -20,6 +21,7 @@ const SECTIONS = [
   { key: "restaurants", label: "🍽️ Restaurants" },
   { key: "orders", label: "🧾 Orders" },
   { key: "reports", label: "📊 Reports" },
+  { key: "deadletters", label: "☠️ Dead letters" },
 ];
 
 // ---------- Sign in with Microsoft (Entra ID, authorization code + PKCE) ----------
@@ -152,6 +154,7 @@ export default function ManagementScreen() {
         {section === "restaurants" && <RestaurantsSection pin={auth} />}
         {section === "orders" && <OrdersSection pin={auth} />}
         {section === "reports" && <ReportsSection pin={auth} />}
+        {section === "deadletters" && <DeadLettersSection pin={auth} />}
       </View>
     </View>
   );

@@ -193,3 +193,14 @@ def test_audit_log_records_every_event(caplog):
     audit_log(FakeEvent("QuickBite.RestaurantCreated", {"restaurant_id": "kabsa-corner"}, subject="restaurants/kabsa-corner"))
     assert "AUDIT QuickBite.RestaurantCreated" in caplog.text
     assert "restaurants/kabsa-corner" in caplog.text
+
+
+
+def test_order_cancelled_tells_the_customer(notifications):
+    data = {"order_id": "abc-123", "restaurant": "pizza-palace", "reason": "no driver was available"}
+    notify_customer(FakeEvent("QuickBite.OrderCancelled", data, event_id="evt-9"))
+
+    note = notifications.items["evt-9"]
+    assert note["type"] == "OrderCancelled"
+    assert note["order_id"] == "abc-123"
+    assert "cancelled" in note["message"]

@@ -238,3 +238,18 @@ def test_customer_without_orders_gets_empty_list(client, monkeypatch):
     monkeypatch.setattr(main, "orders_container", FakeOrders([]))
     monkeypatch.setattr(main, "notifications_container", FakeNotifications([]))
     assert client.get("/customers/Nobody/orders").json() == []
+
+
+
+def test_cancelled_order_shows_as_cancelled(client, monkeypatch):
+    monkeypatch.setattr(main, "orders_container", FakeOrders([make_customer_order("s1", "Sara", 120, status="cancelled")]))
+    monkeypatch.setattr(main, "notifications_container", FakeNotifications([]))
+    assert client.get("/customers/Sara/orders").json()[0]["status"] == "cancelled"
+
+
+def test_resubmitted_order_is_waiting_again(client, monkeypatch):
+    order = make_customer_order("s1", "Sara", 120)  # would be expired...
+    order["resubmitted_at"] = minutes_ago(2)  # ...but it was resubmitted 2 minutes ago
+    monkeypatch.setattr(main, "orders_container", FakeOrders([order]))
+    monkeypatch.setattr(main, "notifications_container", FakeNotifications([]))
+    assert client.get("/customers/Sara/orders").json()[0]["status"] == "waiting"

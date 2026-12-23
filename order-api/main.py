@@ -117,8 +117,11 @@ def customer_status(order: dict) -> str:
     """waiting / accepted / expired (a 'placed' order older than the 1-hour TTL went to the dead-letter queue)."""
     if order.get("status") == "accepted":
         return "accepted"
+    if order.get("status") == "cancelled":
+        return "cancelled"
+
     try:
-        placed = datetime.fromisoformat(str(order.get("created_at")).replace("Z", "+00:00"))
+        placed = datetime.fromisoformat(str(order.get("resubmitted_at") or order.get("created_at")).replace("Z", "+00:00"))
     except ValueError:
         return "waiting"
     if placed.tzinfo is None:

@@ -4,8 +4,8 @@ import { adminListOrders, adminListRestaurants } from "../../api";
 import { Button, Chip, THEME, ui } from "./ui";
 import { formatTime, itemsText, ordersHtml, receiptHtml, printHtml, sharePdf } from "./pdf";
 
-const STATUSES = ["waiting", "accepted", "expired"];
-export const STATUS_COLORS = { waiting: "#f08c00", accepted: THEME, expired: "#868e96" };
+const STATUSES = ["waiting", "accepted", "expired", "cancelled"];
+export const STATUS_COLORS = { waiting: "#f08c00", accepted: THEME, expired: "#868e96", cancelled: "#c92a2a" };
 
 export default function OrdersSection({ pin }) {
   const [orders, setOrders] = useState([]);
@@ -112,6 +112,10 @@ export default function OrdersSection({ pin }) {
           <Text>🧾 {itemsText(o.items)}</Text>
           <Text style={ui.small}>🕒 {formatTime(o.created_at)}</Text>
           {o.driver_id ? <Text style={ui.small}>🛵 {o.driver_id} · accepted {formatTime(o.accepted_at)}</Text> : null}
+          {o.status === "cancelled" ? (
+            <Text style={ui.small}>🚫 {o.cancel_reason || "cancelled"} · {formatTime(o.cancelled_at)}</Text>
+          ) : null}
+
           <Button
             label="🖨️ Print receipt"
             color="#495057"

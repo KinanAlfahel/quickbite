@@ -82,11 +82,19 @@ def get_notifications_container():
     return _notifications_container
 
 
+# What the customer reads for each event type (other types are ignored)
+CUSTOMER_MESSAGES = {
+    "QuickBite.OrderAccepted": lambda d: f"Your {d['restaurant']} order was accepted. Driver: {d['driver_id']} 🛵",
+    "QuickBite.OrderCancelled": lambda d: f"Sorry, your {d['restaurant']} order was cancelled: {d.get('reason', 'no driver was available')}.",
+}
+
+
 @app.function_name(name="notify_customer")
 @app.event_grid_trigger(arg_name="event")
 def notify_customer(event: func.EventGridEvent):
-    """Subscriber 1: when a driver accepts an order, write a notification for the customer."""
-    if event.event_type != "QuickBite.OrderAccepted":
+    """Subscriber 1: write a notification the customer sees under "My orders"."""
+    build_message = CUSTOMER_MESSAGES.get(event.event_type)
+    if build_message is None:
         logging.info("notify_customer: ignoring %s", event.event_type)
         return
 
@@ -94,8 +102,8 @@ def notify_customer(event: func.EventGridEvent):
     notification = {
         "id": event.id,  # the Event Grid event id: a redelivered event is stored only once
         "order_id": data["order_id"],
-        "type": "OrderAccepted",
-        "message": f"Your {data['restaurant']} order was accepted. Driver: {data['driver_id']} 🛵",
+        "type": event.event_type.split(".")[-1],  # "OrderAccepted" / "OrderCancelled"
+        "message": build_message(data),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     try:

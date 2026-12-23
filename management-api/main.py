@@ -12,9 +12,9 @@ from datetime import UTC, datetime, timedelta
 import jwt
 from azure.core.credentials import AzureKeyCredential
 from azure.cosmos import CosmosClient, PartitionKey
-from azure.cosmos.exceptions import CosmosResourceExistsError
+from azure.cosmos.exceptions import CosmosResourceExistsError, CosmosResourceNotFoundError
 from azure.eventgrid import EventGridEvent, EventGridPublisherClient
-from azure.servicebus import ServiceBusClient
+from azure.servicebus import ServiceBusClient, ServiceBusMessage, ServiceBusSubQueue
 from azure.servicebus.exceptions import ServiceBusError
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -368,8 +368,7 @@ def create_driver(body: DriverCreate):
 # ---------- Orders & reports ----------
 
 ORDER_TTL = timedelta(hours=1)  # same as the Service Bus message time-to-live
-STATUSES = ("waiting", "accepted", "expired")
-
+STATUSES = ("waiting", "accepted", "expired", "cancelled")
 
 def parse_time(value):
     if not value:
@@ -385,7 +384,7 @@ def with_live_status(order: dict) -> dict:
     """'placed' -> 'waiting', or 'expired' if older than the 1-hour TTL (moved to the dead-letter queue)."""
     order = clean(order)
     if order.get("status") == "placed":
-        created = parse_time(order.get("created_at"))
+        created = parse_time(order.get("resubmitted_at") or order.get("created_at"))  # a resubmit restarts the clock
         expired = created is not None and datetime.now(UTC) - created > ORDER_TTL
         order["status"] = "expired" if expired else "waiting"
     return order
@@ -406,7 +405,7 @@ def load_orders(restaurant: str | None = None) -> list[dict]:
 @app.get("/admin/orders", dependencies=[Depends(require_admin)])
 def list_orders(
     restaurant: str | None = None,
-    status: str | None = Query(default=None, pattern="^(waiting|accepted|expired)$"),
+    status: str | None = Query(default=None, pattern="^(waiting|accepted|expired|cancelled)$"),
     driver_id: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ):
@@ -508,3 +507,118 @@ def update_restaurant(restaurant_id: str, body: RestaurantUpdate):
     restaurant["updated_at"] = now()
     containers["restaurants"].upsert_item(restaurant)
     return clean(restaurant)
+
+
+# ---------- Dead-letter handling ----------
+
+DEAD_LETTER_REASONS = {
+    "TTLExpiredException": "Expired: no driver took it within 1 hour",
+    "MaxDeliveryCountExceeded": "Failed 5 times while being processed",
+}
+
+
+@app.get("/admin/dead-letters", dependencies=[Depends(require_admin)])
+def list_dead_letters():
+    """Orders that Service Bus moved to a restaurant's dead-letter queue (PEEK only: nothing is removed)."""
+    result = []
+    for restaurant in all_restaurants():
+        if restaurant["status"] != "active":
+            continue
+        try:
+            with servicebus_client.get_subscription_receiver(
+                topic_name=restaurant["id"],
+                subscription_name="drivers",
+                sub_queue=ServiceBusSubQueue.DEAD_LETTER,
+            ) as dead_letter_queue:
+                for message in dead_letter_queue.peek_messages(max_message_count=50):
+                    try:
+                        order = json.loads(str(message))
+                    except ValueError:
+                        order = {"raw": str(message)}
+                    result.append({
+                        "restaurant": restaurant["id"],
+                        "sequence_number": message.sequence_number,
+                        "reason": message.dead_letter_reason,
+                        "reason_text": DEAD_LETTER_REASONS.get(message.dead_letter_reason, message.dead_letter_reason),
+                        "description": message.dead_letter_error_description,
+                        "enqueued_at": message.enqueued_time_utc.isoformat() if message.enqueued_time_utc else None,
+                        "order": order,
+                    })
+        except ServiceBusError:
+            continue  # topic not live yet
+    return sorted(result, key=lambda d: d["enqueued_at"] or "")
+
+
+def handle_dead_letter(restaurant_id: str, sequence_number: int, action) -> dict:
+    """Find ONE dead-lettered message, run `action(order)`, and only then remove it from the DLQ."""
+    with servicebus_client.get_subscription_receiver(
+        topic_name=restaurant_id,
+        subscription_name="drivers",
+        sub_queue=ServiceBusSubQueue.DEAD_LETTER,
+    ) as dead_letter_queue:
+        messages = dead_letter_queue.receive_messages(max_message_count=50, max_wait_time=3)
+        target = next((m for m in messages if m.sequence_number == sequence_number), None)
+        for message in messages:
+            if message is not target:
+                dead_letter_queue.abandon_message(message)  # not the one we want: leave it in the DLQ
+        if target is None:
+            raise HTTPException(status_code=404, detail="That message is no longer in the dead-letter queue.")
+
+        order = json.loads(str(target))
+        action(order)  # if this fails, the message stays safely in the DLQ
+        dead_letter_queue.complete_message(target)
+    return order
+
+
+def update_archived_order(order_id: str, restaurant_id: str, fields: dict) -> None:
+    try:
+        document = containers["orders"].read_item(item=order_id, partition_key=restaurant_id)
+    except CosmosResourceNotFoundError:
+        return  # not archived (yet): nothing to update
+    document.update(fields)
+    containers["orders"].upsert_item(document)
+
+
+@app.post("/admin/dead-letters/{restaurant_id}/{sequence_number}/resubmit", dependencies=[Depends(require_admin)])
+def resubmit_dead_letter(restaurant_id: str, sequence_number: int):
+    """Give the order a second chance: a new copy goes back to the topic, so drivers see it again."""
+
+    def send_again(order):
+        order["resubmitted_at"] = now()
+        with servicebus_client.get_topic_sender(topic_name=restaurant_id) as sender:
+            sender.send_messages(ServiceBusMessage(
+                json.dumps(order),
+                content_type="application/json",
+                message_id=order["order_id"],
+                subject="OrderPlaced",
+                application_properties={"resubmitted": "true"},
+            ))
+
+    order = handle_dead_letter(restaurant_id, sequence_number, send_again)
+    update_archived_order(order["order_id"], restaurant_id, {"resubmitted_at": order["resubmitted_at"]})
+    return {"resubmitted": True, "order_id": order["order_id"], "restaurant": restaurant_id}
+
+
+@app.post("/admin/dead-letters/{restaurant_id}/{sequence_number}/cancel", dependencies=[Depends(require_admin)])
+def cancel_dead_letter(restaurant_id: str, sequence_number: int):
+    """Give up on the order: remove it from the DLQ, mark it cancelled and tell the customer (Event Grid)."""
+    reason = "no driver was available"
+    order = handle_dead_letter(restaurant_id, sequence_number, lambda order: None)
+    cancelled_at = now()
+    update_archived_order(order["order_id"], restaurant_id, {
+        "status": "cancelled",
+        "cancelled_at": cancelled_at,
+        "cancel_reason": reason,
+    })
+    publish_event(
+        "QuickBite.OrderCancelled",
+        subject=f"orders/{order['order_id']}",
+        data={
+            "order_id": order["order_id"],
+            "restaurant": restaurant_id,
+            "customer_name": order.get("customer_name"),
+            "reason": reason,
+            "cancelled_at": cancelled_at,
+        },
+    )
+    return {"cancelled": True, "order_id": order["order_id"], "restaurant": restaurant_id}

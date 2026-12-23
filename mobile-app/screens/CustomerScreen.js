@@ -8,7 +8,10 @@ import { getCustomerOrders, placeOrder } from "../api";
 const STATUS_TEXT = {
   waiting: "⏳ Waiting for a driver…",
   expired: "❌ No driver took this order in time (expired)",
+  cancelled: "🚫 Cancelled",
+
 };
+
 
 export default function CustomerScreen() {
   const { restaurants, loading: loadingRestaurants, error: restaurantsError, reload } = useRestaurants();

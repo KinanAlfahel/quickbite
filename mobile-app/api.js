@@ -144,3 +144,31 @@ export function adminUpdateRestaurant(auth, restaurantId, restaurant) {
     body: JSON.stringify(restaurant),
   });
 }
+
+
+export function adminListDeadLetters(auth) {
+  return request(`${MANAGEMENT_API}/admin/dead-letters`, { headers: adminHeaders(auth) });
+}
+
+export function adminResubmitDeadLetter(auth, restaurantId, sequenceNumber) {
+  return request(
+    `${MANAGEMENT_API}/admin/dead-letters/${encodeURIComponent(restaurantId)}/${sequenceNumber}/resubmit`,
+    { method: "POST", headers: adminHeaders(auth) }
+  );
+}
+
+
+export function adminCancelDeadLetter(auth, restaurantId, sequenceNumber) {
+  return request(
+    `${MANAGEMENT_API}/admin/dead-letters/${encodeURIComponent(restaurantId)}/${sequenceNumber}/cancel`,
+    { method: "POST", headers: adminHeaders(auth) }
+  );
+}
+
+
+export function acceptOrder(driverId, restaurant, orderId) {
+  return request(
+    `${DRIVER_API}/drivers/${encodeURIComponent(driverId)}/accept/${encodeURIComponent(restaurant)}/${encodeURIComponent(orderId)}`,
+    { method: "POST" }
+  );
+}
