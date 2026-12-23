@@ -174,6 +174,12 @@ func start
 
 > Port 8082 is used because the Cosmos DB emulator already uses 8081.
 
+### Demo data (optional)
+After the emulators start (they don't keep data between restarts), add demo restaurants, drivers and sample orders with one command:
+```powershell
+.\scripts\seed-demo-data.ps1 -WithOrders
+```
+
 ### 4. Stop everything
 ```powershell
 cd infra
