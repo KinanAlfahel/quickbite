@@ -64,24 +64,37 @@ flowchart LR
 
 The QuickBite app is the user interface for the whole system. It runs on a real Android phone and calls the three APIs over Wi-Fi.
 
-**👤 Customer:** choose a restaurant (loaded live from Cosmos DB), add items, place an order, and see **"My orders"** with notifications such as *"Your order was accepted. Driver: sami 🛵"*.|---|---|---|
+| Customer places an order | Driver sees waiting orders | First driver wins |
+|---|---|---|
 | <img src="docs/images/mobile-customer.jpeg" width="230"> | <img src="docs/images/mobile-driver-orders.jpeg" width="230"> | <img src="docs/images/mobile-driver-accepted.jpeg" width="230"> |
 
 | Manage: restaurants | Manage: orders | Manage: reports |
 |---|---|---|
 | <img src="docs/images/mobile-manage-restaurants.jpeg" width="230"> | <img src="docs/images/mobile-manage-orders.jpeg" width="230"> | <img src="docs/images/mobile-manage-reports.jpeg" width="230"> |
 
-**👤 Customer:** choose a restaurant (loaded live from Cosmos DB), add items, place an order.
+**👤 Customer:** enter your name, choose a restaurant (loaded live from Cosmos DB), place an order, and see **"My orders"**: only *your* orders, with their status and notifications such as *"Your order was accepted. Driver: sami 🛵"*.
 
-**🛵 Driver:** choose restaurants, see waiting orders (peek), accept the next order (peek-lock, competing consumers).
+**🛵 Driver:** choose restaurants; **Load** shows the waiting orders right away (peek); accept the next order (peek-lock, competing consumers).
 
-**🛠️ Manage (PIN-protected):**
-- **Drivers:** list all drivers, add a new driver
-- **Restaurants:** add a restaurant (it becomes a new Service Bus topic), edit menus, see ✅ active / ⏳ waiting-for-restart status
-- **Orders:** filter by restaurant and status (`waiting`, `accepted`, `expired`), print a receipt, print or share the list as PDF
-- **Reports:** totals, acceptance rate, average time to accept, orders per restaurant, driver ranking, top items, plus print or share as PDF
+**🛠️ Manage (Microsoft Entra ID sign-in or PIN):**
 - **Drivers:** list, add, and edit a driver's restaurants
 - **Restaurants:** add (creates a new Service Bus topic), edit name, emoji and menu, see ✅ active / ⏳ waiting-for-restart status
+- **Orders:** filter by restaurant and status (`waiting`, `accepted`, `expired`), print a receipt, print or share the list as PDF
+- **Reports:** totals, acceptance rate, average time to accept, orders per restaurant, driver ranking, top items, plus print or share as PDF
+
+### Run the app
+1. Install **Node.js LTS** on your PC and **Expo Go** on your Android phone (same Wi-Fi as the PC).
+2. Allow ports **8000, 8001, 8002, 8082** in Windows Firewall (Private network).
+3. Start the app (the script finds your PC's Wi-Fi IP by itself):
+   ```powershell
+   cd mobile-app
+   npm install
+   .\start.ps1
+   ```
+4. Scan the QR code with **Expo Go**.
+
+> Port 8082 is used because the Cosmos DB emulator already uses 8081.
+
 
 ## 📁 Project structure
 
