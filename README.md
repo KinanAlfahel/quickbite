@@ -20,15 +20,19 @@ flowchart LR
     T --> SD[drivers<br/>subscription]
     T --> SA[archive<br/>subscription]
     SA -->|auto-forward| Q[[orders-archive<br/>queue]]
-    Q -->|trigger| F[Azure Function]
+    Q -->|trigger| F[archive_orders<br/>Function]
     F -->|create_item| DB[(Cosmos DB)]
     DRA[📱 Driver app] -->|accept-next| DA[Driver API]
     SD -->|peek-lock| DA
     DA -->|status = accepted| DB
+    DA -->|OrderAccepted| EG{{Event Grid topic<br/>quickbite-events}}
     MG[📱 Manage tab 🔒] --> MA[Management API]
     MA <-->|restaurants, drivers,<br/>orders, reports| DB
-    MA -->|new restaurant topic| CFG[servicebus-config.json]
-    CFG -.->|Service Bus restart| T
+    MA -->|RestaurantCreated| EG
+    EG -->|push| NC[notify_customer<br/>Function]
+    EG -->|push| AL[audit_log<br/>Function]
+    NC -->|notification| DB
+    CA -->|GET notifications| OA
 ```
 
 ## ☁️ Azure services used
@@ -36,7 +40,8 @@ flowchart LR
 | Service | How QuickBite uses it |
 |---|---|
 | **Azure Service Bus** | One **topic per restaurant** with `drivers` and `archive` subscriptions (fan-out); **auto-forwarding** from every `archive` subscription into one `orders-archive` **queue**; **TTL** and **dead-lettering** |
-| **Azure Functions** (Python v2) | One **Service Bus queue trigger** archives orders from all restaurants into Cosmos DB |
+| **Azure Event Grid** | Topic `quickbite-events` for things that happened: `OrderAccepted` and `RestaurantCreated` are **pushed** to two Event Grid-triggered Functions (customer notifications + audit log) |
+| **Azure Functions** (Python v2) | A **Service Bus queue trigger** archives orders; two **Event Grid triggers** write customer notifications and an audit log |
 | **Azure Cosmos DB** (NoSQL) | Containers `orders` (partition key `/restaurant`), `drivers` and `restaurants` (partition key `/id`) |
 | **Azure Container Apps** (target) | The 3 APIs and the archive worker are defined in [Bicep](infra/azure/main.bicep) with **KEDA** autoscaling (Service Bus queue length, scale to zero); validated in CI, not deployed |
 | **Azurite** | Local Azure Storage, required by the Functions host |
@@ -51,13 +56,15 @@ flowchart LR
 - **Dynamic restaurants:** the Management API saves a new restaurant in Cosmos DB and writes its topic into the emulator config. After a Service Bus restart, it becomes **active automatically**.
 - **Idempotent, race-safe archiving:** the Function uses `create_item` and ignores "already exists", so it never overwrites an order a driver has already accepted.
 - **Zero cost:** official emulators for Service Bus and Cosmos DB, plus Azurite, all in Docker Compose.
+- **Service Bus for work, Event Grid for facts:** an order must be handled by exactly one driver (Service Bus, competing consumers); "order accepted" is a fact that any number of subscribers can react to (Event Grid, push fan-out). New reactions are added as subscribers without changing the publisher.
+- **Publishing never breaks the main action:** if Event Grid is unavailable, the order is still accepted and a warning is logged.
+- **Idempotent subscribers:** a notification is stored under the Event Grid event id, so a redelivered event (Event Grid delivers at least once) is stored only once.
 
 ## 📱 Mobile app (React Native + Expo)
 
 The QuickBite app is the user interface for the whole system. It runs on a real Android phone and calls the three APIs over Wi-Fi.
 
-| Customer places an order | Driver sees waiting orders | First driver wins |
-|---|---|---|
+**👤 Customer:** choose a restaurant (loaded live from Cosmos DB), add items, place an order, and see **"My orders"** with notifications such as *"Your order was accepted. Driver: sami 🛵"*.|---|---|---|
 | <img src="docs/images/mobile-customer.jpeg" width="230"> | <img src="docs/images/mobile-driver-orders.jpeg" width="230"> | <img src="docs/images/mobile-driver-accepted.jpeg" width="230"> |
 
 | Manage: restaurants | Manage: orders | Manage: reports |
@@ -108,6 +115,7 @@ Python 3.11 · FastAPI · Uvicorn · azure-servicebus · azure-cosmos · Azure F
 ## ▶️ Run locally
 
 **Prerequisites:** Docker Desktop (WSL2), Python 3.11, Azure Functions Core Tools v4, Node.js LTS, Expo Go on an Android phone.
+| eventgrid-emulator | localhost:6500 (community Event Grid emulator) |
 
 ### 1. Start the emulators and APIs
 ```powershell
@@ -165,6 +173,7 @@ docker compose down
 |---|---|---|
 | GET | `/health` | Health check |
 | POST | `/orders` | Place an order and publish it to the restaurant's topic (404 if the restaurant isn't active) |
+| GET | `/orders/{order_id}/notifications` | Notifications for an order (written by the Event Grid subscriber) |
 
 **Driver API (port 8001)**
 
@@ -193,10 +202,11 @@ docker compose down
 
 | Service | Tests | What they prove |
 |---|---|---|
-| Order API | 12 | Orders go to the right topic with the right metadata; new restaurants work once their topic exists; unknown → 404; bad input → 422; Service Bus down → 503 |
-| Driver API | 12 | Peek doesn't remove messages; **first driver wins**; completed messages disappear; a Cosmos failure **abandons** the message back to other drivers; non-live topics are skipped |
-| Management API | 21 | PIN protection; new restaurants are written to the Service Bus config with auto-forwarding and become active after restart; drivers; order statuses (waiting / accepted / expired); report figures |
-| Function | 6 | Archiving; **never overwrites** an accepted order; idempotent on redelivery; broken messages raise so Service Bus retries and dead-letters them; one reused Cosmos connection |
+| Order API | 14 | Orders go to the right topic with the right metadata; new restaurants work once their topic exists; unknown → 404; bad input → 422; Service Bus down → 503; notifications for an order, oldest first, from one partition |
+| Driver API | 14 | Peek doesn't remove messages; **first driver wins**; completed messages disappear; a Cosmos failure **abandons** the message back to other drivers; non-live topics are skipped; publishes OrderAccepted; Event Grid being down doesn't break accepting |
+| Management API | 21 | PIN protection; new restaurants are written to the Service Bus config with auto-forwarding and become active after restart; drivers; order statuses (waiting / accepted / expired); report figures; publishes RestaurantCreated |
+| Function | 10 | Archiving; **never overwrites** an accepted order; idempotent on redelivery; broken messages raise so Service Bus retries and dead-letters them; one reused Cosmos connection; Event Grid subscribers: notification written, other types ignored, redelivery stored once, audit log |
+
 
 **The CI pipeline** (`.github/workflows/ci.yml`), for each push:
 - **Ruff** lint for all Python code (rules in `ruff.toml`)
