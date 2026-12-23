@@ -5,6 +5,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
+from azure.cosmos import CosmosClient, PartitionKey
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
 from azure.servicebus.exceptions import MessagingEntityNotFoundError
 from fastapi import FastAPI, HTTPException
@@ -15,14 +16,26 @@ SERVICEBUS_CONNECTION_STRING = os.getenv(
     "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;"
     "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
 )
+COSMOS_ENDPOINT = os.getenv("COSMOS_ENDPOINT", "http://localhost:8081")
+COSMOS_KEY = os.getenv(
+    "COSMOS_KEY",
+    "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==",
+)
+COSMOS_DATABASE = os.getenv("COSMOS_DATABASE", "quickbite")
 
 servicebus_client = None
+notifications_container = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global servicebus_client
+    global servicebus_client, notifications_container
     servicebus_client = ServiceBusClient.from_connection_string(SERVICEBUS_CONNECTION_STRING)
+    cosmos = CosmosClient(COSMOS_ENDPOINT, credential=COSMOS_KEY, enable_endpoint_discovery=False)
+    database = cosmos.create_database_if_not_exists(COSMOS_DATABASE)
+    notifications_container = database.create_container_if_not_exists(
+        id="notifications", partition_key=PartitionKey(path="/order_id")
+    )
     yield
     servicebus_client.close()
 
@@ -81,3 +94,15 @@ def place_order(request: OrderRequest):
     except Exception:
         raise HTTPException(status_code=503, detail="Could not send the order to Service Bus. Please try again.")
     return order
+
+
+
+@app.get("/orders/{order_id}/notifications")
+def order_notifications(order_id: str):
+    """What happened to my order? Written by the Event Grid subscriber Function (notify_customer)."""
+    items = notifications_container.query_items(
+        query="SELECT c.type, c.message, c.created_at FROM c WHERE c.order_id = @order_id",
+        parameters=[{"name": "@order_id", "value": order_id}],
+        partition_key=order_id,  # reads one partition only: fast and cheap
+    )
+    return sorted(items, key=lambda n: n.get("created_at", ""))

@@ -132,3 +132,39 @@ def test_service_bus_down_returns_503(client, monkeypatch):
     monkeypatch.setattr(main, "servicebus_client", FakeServiceBusClient(down=True))
     response = client.post("/orders", json=VALID_ORDER)
     assert response.status_code == 503
+
+
+
+
+# ---------- Notifications (written by the Event Grid subscriber) ----------
+
+
+class FakeNotifications:
+    def __init__(self, items):
+        self.items = items
+        self.partitions_read = []
+
+    def query_items(self, query, parameters, partition_key):
+        self.partitions_read.append(partition_key)
+        order_id = parameters[0]["value"]
+        return [item for item in self.items if item["order_id"] == order_id]
+
+
+def test_order_notifications_are_returned_oldest_first(client, monkeypatch):
+    fake = FakeNotifications([
+        {"order_id": "o1", "type": "OrderDelivered", "message": "Delivered", "created_at": "2026-12-23T10:30:00+00:00"},
+        {"order_id": "o1", "type": "OrderAccepted", "message": "Accepted", "created_at": "2026-12-23T10:05:00+00:00"},
+        {"order_id": "o2", "type": "OrderAccepted", "message": "Another order", "created_at": "2026-12-23T10:00:00+00:00"},
+    ])
+    monkeypatch.setattr(main, "notifications_container", fake)
+
+    response = client.get("/orders/o1/notifications")
+
+    assert response.status_code == 200
+    assert [n["message"] for n in response.json()] == ["Accepted", "Delivered"]
+    assert fake.partitions_read == ["o1"]  # reads one partition only
+
+
+def test_order_without_notifications_returns_empty_list(client, monkeypatch):
+    monkeypatch.setattr(main, "notifications_container", FakeNotifications([]))
+    assert client.get("/orders/unknown-order/notifications").json() == []

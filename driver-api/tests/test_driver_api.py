@@ -253,3 +253,39 @@ def test_accept_skips_restaurant_not_live_yet(client, bus):
 
     assert response.status_code == 200
     assert response.json()["restaurant"] == "pizza-palace"
+
+
+
+# ---------- Event Grid ----------
+
+
+def test_accepting_an_order_publishes_order_accepted(client, bus, monkeypatch):
+    published = []
+    monkeypatch.setattr(main, "publish_event", lambda event_type, subject, data: published.append((event_type, subject, data)))
+    add_driver(client, "sami", ["pizza-palace"])
+    order = bus.publish("pizza-palace")
+
+    client.post("/drivers/sami/accept-next")
+
+    assert len(published) == 1
+    event_type, subject, data = published[0]
+    assert event_type == "QuickBite.OrderAccepted"
+    assert subject == f"orders/{order['order_id']}"
+    assert data["driver_id"] == "sami"
+    assert data["restaurant"] == "pizza-palace"
+
+
+def test_event_grid_failure_does_not_break_accepting(client, bus, monkeypatch):
+    class BrokenEventGrid:
+        def send(self, events):
+            raise ConnectionError("Event Grid is down")
+
+    monkeypatch.setattr(main, "EVENTGRID_ENDPOINT", "http://eventgrid.invalid/api/events")
+    monkeypatch.setattr(main, "_eventgrid_client", BrokenEventGrid())
+    add_driver(client, "sami", ["pizza-palace"])
+    bus.publish("pizza-palace")
+
+    response = client.post("/drivers/sami/accept-next")
+
+    assert response.status_code == 200  # the order is still accepted
+    assert len(bus.completed) == 1

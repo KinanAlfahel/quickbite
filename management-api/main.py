@@ -1,6 +1,7 @@
 """QuickBite Management API: admin features (restaurants, drivers, orders, reports)."""
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -9,8 +10,10 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import jwt
+from azure.core.credentials import AzureKeyCredential
 from azure.cosmos import CosmosClient, PartitionKey
 from azure.cosmos.exceptions import CosmosResourceExistsError
+from azure.eventgrid import EventGridEvent, EventGridPublisherClient
 from azure.servicebus import ServiceBusClient
 from azure.servicebus.exceptions import ServiceBusError
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
@@ -36,7 +39,24 @@ ENTRA_API_CLIENT_ID = os.getenv("ENTRA_API_CLIENT_ID", "")
 MANAGER_ROLE = "QuickBite.Manager"
 SERVICEBUS_CONFIG_PATH = os.getenv("SERVICEBUS_CONFIG_PATH", "../infra/servicebus-config.json")
 ARCHIVE_QUEUE = "orders-archive"
+EVENTGRID_ENDPOINT = os.getenv("EVENTGRID_ENDPOINT", "")  # empty = don't publish events
+EVENTGRID_KEY = os.getenv("EVENTGRID_KEY", "local-dev")
 
+logger = logging.getLogger("management-api")
+_eventgrid_client = None
+
+
+def publish_event(event_type: str, subject: str, data: dict) -> None:
+    """Announce something that HAPPENED. Never breaks the request."""
+    global _eventgrid_client
+    if not EVENTGRID_ENDPOINT:
+        return
+    try:
+        if _eventgrid_client is None:
+            _eventgrid_client = EventGridPublisherClient(EVENTGRID_ENDPOINT, AzureKeyCredential(EVENTGRID_KEY))
+        _eventgrid_client.send(EventGridEvent(event_type=event_type, subject=subject, data=data, data_version="1.0"))
+    except Exception:
+        logger.warning("Could not publish %s for %s", event_type, subject, exc_info=True)
 DEFAULT_RESTAURANTS = [
     {"id": "pizza-palace", "name": "Pizza Palace", "emoji": "🍕", "menu": ["Margherita", "Pepperoni", "Veggie Supreme"]},
     {"id": "burger-barn", "name": "Burger Barn", "emoji": "🍔", "menu": ["Classic Burger", "Double Burger", "Fries"]},
@@ -300,7 +320,11 @@ def create_restaurant(body: RestaurantCreate):
     except Exception as error:
         containers["restaurants"].delete_item(restaurant_id, partition_key=restaurant_id)
         raise HTTPException(status_code=500, detail=f"Could not update Service Bus config: {error}")
-
+    publish_event(
+        "QuickBite.RestaurantCreated",
+        subject=f"restaurants/{restaurant_id}",
+        data={"restaurant_id": restaurant_id, "name": restaurant["name"], "menu_items": len(restaurant["menu"])},
+    )
     return {
         **restaurant,
         "message": "Saved. Restart Service Bus to activate it: docker compose restart servicebus",

@@ -1,13 +1,16 @@
 """QuickBite Driver API: drivers choose restaurants, see waiting orders and accept them (competing consumers)."""
 
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated
 
+from azure.core.credentials import AzureKeyCredential
 from azure.cosmos import CosmosClient, PartitionKey
 from azure.cosmos.exceptions import CosmosResourceNotFoundError
+from azure.eventgrid import EventGridEvent, EventGridPublisherClient
 from azure.servicebus import ServiceBusClient
 from azure.servicebus.exceptions import ServiceBusError
 from fastapi import FastAPI, HTTPException
@@ -25,6 +28,24 @@ COSMOS_KEY = os.getenv(
 )
 COSMOS_DATABASE = os.getenv("COSMOS_DATABASE", "quickbite")
 DRIVERS_SUBSCRIPTION = "drivers"
+EVENTGRID_ENDPOINT = os.getenv("EVENTGRID_ENDPOINT", "")  # empty = don't publish events
+EVENTGRID_KEY = os.getenv("EVENTGRID_KEY", "local-dev")
+
+logger = logging.getLogger("driver-api")
+_eventgrid_client = None
+
+
+def publish_event(event_type: str, subject: str, data: dict) -> None:
+    """Announce something that HAPPENED. Never breaks the request: the order is already accepted."""
+    global _eventgrid_client
+    if not EVENTGRID_ENDPOINT:
+        return
+    try:
+        if _eventgrid_client is None:
+            _eventgrid_client = EventGridPublisherClient(EVENTGRID_ENDPOINT, AzureKeyCredential(EVENTGRID_KEY))
+        _eventgrid_client.send(EventGridEvent(event_type=event_type, subject=subject, data=data, data_version="1.0"))
+    except Exception:
+        logger.warning("Could not publish %s for %s", event_type, subject, exc_info=True)
 
 RestaurantId = Annotated[str, Field(pattern=r"^[a-z0-9-]{3,50}$")]
 
@@ -132,6 +153,17 @@ def accept_next(driver_id: str):
                     receiver.abandon_message(message)  # give it back to other drivers
                     raise HTTPException(status_code=503, detail="Could not save the order. It was returned for other drivers.")
                 receiver.complete_message(message)  # removes it from Service Bus: this driver won
+                publish_event(
+                    "QuickBite.OrderAccepted",
+                    subject=f"orders/{order['order_id']}",
+                    data={
+                        "order_id": order["order_id"],
+                        "restaurant": order["restaurant"],
+                        "driver_id": driver_id,
+                        "customer_name": order.get("customer_name"),
+                        "accepted_at": order["accepted_at"],
+                    },
+                )
                 return clean(order)
         except HTTPException:
             raise

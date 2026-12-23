@@ -135,3 +135,61 @@ def test_cosmos_connection_is_created_once(monkeypatch):
         ("database", "quickbite"),
         ("container", "orders", "/restaurant"),
     ]
+
+
+
+# ---------- Event Grid subscribers ----------
+
+
+class FakeEvent:
+    """Looks like func.EventGridEvent for the parts the Functions use."""
+
+    def __init__(self, event_type, data, event_id="evt-1", subject="orders/abc-123"):
+        self.event_type = event_type
+        self.id = event_id
+        self.subject = subject
+        self._data = data
+
+    def get_json(self):
+        return self._data
+
+
+notify_customer = user_function(function_app.notify_customer)
+audit_log = user_function(function_app.audit_log)
+
+ACCEPTED = {"order_id": "abc-123", "restaurant": "pizza-palace", "driver_id": "sami", "customer_name": "Sara"}
+
+
+@pytest.fixture
+def notifications(monkeypatch):
+    fake = FakeContainer()
+    monkeypatch.setattr(function_app, "_notifications_container", fake)
+    return fake
+
+
+def test_order_accepted_creates_a_customer_notification(notifications):
+    notify_customer(FakeEvent("QuickBite.OrderAccepted", ACCEPTED))
+
+    note = notifications.items["evt-1"]  # stored under the Event Grid event id
+    assert note["order_id"] == "abc-123"
+    assert note["type"] == "OrderAccepted"
+    assert "sami" in note["message"]
+    assert "pizza-palace" in note["message"]
+
+
+def test_other_event_types_are_ignored(notifications):
+    notify_customer(FakeEvent("QuickBite.RestaurantCreated", {"restaurant_id": "kabsa-corner"}))
+    assert notifications.items == {}
+
+
+def test_redelivered_event_is_stored_once(notifications):
+    notify_customer(FakeEvent("QuickBite.OrderAccepted", ACCEPTED))
+    notify_customer(FakeEvent("QuickBite.OrderAccepted", ACCEPTED))  # Event Grid retried the same event
+    assert len(notifications.items) == 1
+
+
+def test_audit_log_records_every_event(caplog):
+    caplog.set_level(logging.INFO)
+    audit_log(FakeEvent("QuickBite.RestaurantCreated", {"restaurant_id": "kabsa-corner"}, subject="restaurants/kabsa-corner"))
+    assert "AUDIT QuickBite.RestaurantCreated" in caplog.text
+    assert "restaurants/kabsa-corner" in caplog.text

@@ -325,3 +325,18 @@ def test_report_with_no_orders(client):
     assert report["acceptance_rate_percent"] == 0
     assert report["avg_minutes_to_accept"] is None
     assert report["by_restaurant"] == []
+
+
+
+# ---------- Event Grid ----------
+
+
+def test_creating_a_restaurant_publishes_restaurant_created(client, monkeypatch):
+    published = []
+    monkeypatch.setattr(main, "publish_event", lambda event_type, subject, data: published.append((event_type, subject, data)))
+
+    client.post("/admin/restaurants", headers=PIN, json={"name": "Falafel Stop", "menu": ["Falafel Wrap", "Hummus"]})
+
+    assert published == [
+        ("QuickBite.RestaurantCreated", "restaurants/falafel-stop", {"restaurant_id": "falafel-stop", "name": "Falafel Stop", "menu_items": 2})
+    ]

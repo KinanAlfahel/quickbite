@@ -118,3 +118,8 @@ export function adminReport(pin) {
 export function adminMe(auth) {
   return request(`${MANAGEMENT_API}/admin/me`, { headers: adminHeaders(auth) });
 }
+
+
+export function getOrderNotifications(orderId) {
+  return request(`${ORDER_API}/orders/${encodeURIComponent(orderId)}/notifications`);
+}

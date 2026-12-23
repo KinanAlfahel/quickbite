@@ -29,8 +29,8 @@ export default function App() {
         ))}
       </View>
 
-            <View style={styles.body}>
-        {/* Both screens stay alive; we only hide the inactive one, so nothing is forgotten */}
+      <View style={styles.body}>
+        {/* All screens stay alive; only the active one is shown, so nothing is forgotten when switching tabs */}
         <View style={[styles.screen, tab !== "customer" && styles.hidden]}>
           <CustomerScreen />
         </View>
@@ -57,7 +57,6 @@ const styles = StyleSheet.create({
   tabText: { fontSize: 15, color: "#666" },
   tabTextActive: { color: THEME, fontWeight: "bold" },
   body: { flex: 1 },
-    screen: { flex: 1 },
+  screen: { flex: 1 },
   hidden: { display: "none" },
-  placeholder: { textAlign: "center", marginTop: 40, color: "#888" },
 });

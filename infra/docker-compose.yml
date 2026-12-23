@@ -56,9 +56,13 @@ services:
       - "8000:8000"
     environment:
       SERVICEBUS_CONNECTION_STRING: "Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
+      COSMOS_ENDPOINT: "http://cosmosdb-emulator:8081"
+      COSMOS_DATABASE: "quickbite"
+    
     depends_on:
       - servicebus
-      
+      - cosmosdb
+    restart: on-failure  
         
 
           # QuickBite Driver API (FastAPI) - same image would run on Azure Container Apps
@@ -71,9 +75,12 @@ services:
       SERVICEBUS_CONNECTION_STRING: "Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
       COSMOS_ENDPOINT: "http://cosmosdb-emulator:8081"
       COSMOS_DATABASE: "quickbite"
+      EVENTGRID_ENDPOINT: "http://eventgrid-emulator:6500/quickbite-events/api/events"
+      EVENTGRID_KEY: "local-dev"
     depends_on:
       - servicebus
       - cosmosdb
+      - eventgrid
 
         # QuickBite Management API (FastAPI) - admin features, protected by a PIN
   management-api:
@@ -90,10 +97,25 @@ services:
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
       ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID:-}
       SERVICEBUS_CONFIG_PATH: "/config/servicebus-config.json"
+      EVENTGRID_ENDPOINT: "http://eventgrid-emulator:6500/quickbite-events/api/events"
+      EVENTGRID_KEY: "local-dev"
     volumes:
       - ./servicebus-config.json:/config/servicebus-config.json
     depends_on:
       - servicebus
       - cosmosdb
+      - eventgrid
 
     restart: on-failure
+
+
+      # Azure Event Grid emulator (community, local only) - pushes events to subscribers
+  eventgrid:
+    container_name: eventgrid-emulator
+    image: workleap/eventgridemulator:latest
+    ports:
+      - "6500:6500"
+    volumes:
+      - ./eventgrid-config.json:/app/appsettings.json
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

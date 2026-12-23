@@ -1,7 +1,7 @@
-import json
+﻿import json
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 import azure.functions as func
 from azure.cosmos import CosmosClient, PartitionKey
@@ -42,8 +42,7 @@ def archive_orders(msg: func.ServiceBusMessage):
     document = {
         **order,
         "id": order["order_id"],
-        "archived_at": datetime.now(UTC).isoformat(),
-    }
+        "archived_at": datetime.now(timezone.utc).isoformat(),    }
 
     try:
         # create_item (not upsert) so we never overwrite an order a driver already accepted
@@ -58,3 +57,57 @@ def archive_orders(msg: func.ServiceBusMessage):
         order["restaurant"],
         msg.delivery_count,
     )
+
+
+
+# ---------- Event Grid subscribers: react to things that HAPPENED ----------
+
+_notifications_container = None
+
+
+def get_notifications_container():
+    """Cosmos DB container for customer notifications (partition key = order id)."""
+    global _notifications_container
+    if _notifications_container is None:
+        client = CosmosClient(
+            os.environ["COSMOS_ENDPOINT"],
+            credential=os.environ["COSMOS_KEY"],
+            enable_endpoint_discovery=False,
+        )
+        database = client.create_database_if_not_exists(os.environ.get("COSMOS_DATABASE", "quickbite"))
+        _notifications_container = database.create_container_if_not_exists(
+            id="notifications",
+            partition_key=PartitionKey(path="/order_id"),
+        )
+    return _notifications_container
+
+
+@app.function_name(name="notify_customer")
+@app.event_grid_trigger(arg_name="event")
+def notify_customer(event: func.EventGridEvent):
+    """Subscriber 1: when a driver accepts an order, write a notification for the customer."""
+    if event.event_type != "QuickBite.OrderAccepted":
+        logging.info("notify_customer: ignoring %s", event.event_type)
+        return
+
+    data = event.get_json()
+    notification = {
+        "id": event.id,  # the Event Grid event id: a redelivered event is stored only once
+        "order_id": data["order_id"],
+        "type": "OrderAccepted",
+        "message": f"Your {data['restaurant']} order was accepted. Driver: {data['driver_id']} 🛵",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        get_notifications_container().create_item(notification)
+    except CosmosResourceExistsError:
+        logging.info("Notification %s already stored, skipping.", event.id)
+        return
+    logging.info("Notified customer of order %s: %s", data["order_id"], notification["message"])
+
+
+@app.function_name(name="audit_log")
+@app.event_grid_trigger(arg_name="event")
+def audit_log(event: func.EventGridEvent):
+    """Subscriber 2: record EVERY event (shows fan-out: the publisher doesn't know this exists)."""
+    logging.info("AUDIT %s | subject=%s | data=%s", event.event_type, event.subject, json.dumps(event.get_json()))

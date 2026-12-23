@@ -1,0 +1,8 @@
+{
+  "Topics": {
+    "quickbite-events": [
+      "http://host.docker.internal:7071/runtime/webhooks/EventGrid?functionName=notify_customer",
+      "http://host.docker.internal:7071/runtime/webhooks/EventGrid?functionName=audit_log"
+    ]
+  }
+}
