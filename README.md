@@ -40,7 +40,7 @@ flowchart LR
 | Service | How QuickBite uses it |
 |---|---|
 | **Azure Service Bus** | One **topic per restaurant** with `drivers` and `archive` subscriptions (fan-out); **auto-forwarding** from every `archive` subscription into one `orders-archive` **queue**; **TTL** and **dead-lettering** |
-| **Azure Event Grid** | Topic `quickbite-events` for things that happened: `OrderAccepted` and `RestaurantCreated` are **pushed** to two Event Grid-triggered Functions (customer notifications + audit log) |
+| **Azure Event Grid** | Topic `quickbite-events` for things that happened: `OrderAccepted`, `OrderCancelled` and `RestaurantCreated` are **pushed** to two Event Grid-triggered Functions (customer notifications + audit log) |
 | **Azure Functions** (Python v2) | A **Service Bus queue trigger** archives orders; two **Event Grid triggers** write customer notifications and an audit log |
 | **Azure Cosmos DB** (NoSQL) | Containers `orders` (partition key `/restaurant`), `drivers` and `restaurants` (partition key `/id`) |
 | **Azure Container Apps** (target) | The 3 APIs and the archive worker are defined in [Bicep](infra/azure/main.bicep) with **KEDA** autoscaling (Service Bus queue length, scale to zero); validated in CI, not deployed |
@@ -59,6 +59,8 @@ flowchart LR
 - **Service Bus for work, Event Grid for facts:** an order must be handled by exactly one driver (Service Bus, competing consumers); "order accepted" is a fact that any number of subscribers can react to (Event Grid, push fan-out). New reactions are added as subscribers without changing the publisher.
 - **Publishing never breaks the main action:** if Event Grid is unavailable, the order is still accepted and a warning is logged.
 - **Idempotent subscribers:** a notification is stored under the Event Grid event id, so a redelivered event (Event Grid delivers at least once) is stored only once.
+- **Dead-letter handling:** managers see orders in each restaurant's dead-letter queue with the reason (for example `TTLExpiredException`) and either **resubmit** them (a new copy goes back to the topic, and only then is the dead-letter message completed, so nothing is lost) or **cancel** them (the order is marked cancelled and an `OrderCancelled` event notifies the customer).
+- **Drivers can pick a specific order:** the Driver API receives the waiting messages in peek-lock mode, completes the chosen one and abandons the rest straight away. The first driver still wins; a driver who is too late gets 409.
 
 ## 📱 Mobile app (React Native + Expo)
 
@@ -74,12 +76,13 @@ The QuickBite app is the user interface for the whole system. It runs on a real 
 
 **👤 Customer:** enter your name, choose a restaurant (loaded live from Cosmos DB), place an order, and see **"My orders"**: only *your* orders, with their status and notifications such as *"Your order was accepted. Driver: sami 🛵"*.
 
-**🛵 Driver:** choose restaurants; **Load** shows the waiting orders right away (peek); accept the next order (peek-lock, competing consumers).
+**🛵 Driver:** choose restaurants; **Load** shows the waiting orders right away (peek); **accept a specific order** or simply the next one (peek-lock, competing consumers).
 
 **🛠️ Manage (Microsoft Entra ID sign-in or PIN):**
 - **Drivers:** list, add, and edit a driver's restaurants
 - **Restaurants:** add (creates a new Service Bus topic), edit name, emoji and menu, see ✅ active / ⏳ waiting-for-restart status
-- **Orders:** filter by restaurant and status (`waiting`, `accepted`, `expired`), print a receipt, print or share the list as PDF
+- **Orders:** filter by restaurant and status (`waiting`, `accepted`, `expired`, `cancelled`), print a receipt, print or share the list as PDF
+- **Dead letters:** orders in the dead-letter queue with the reason; **🔁 Resubmit** to drivers or **🚫 Cancel** (the customer is notified)
 - **Reports:** totals, acceptance rate, average time to accept, orders per restaurant, driver ranking, top items, plus print or share as PDF
 
 ### Run the app
@@ -206,6 +209,7 @@ docker compose down
 | GET | `/drivers/{driver_id}` | Get a driver's restaurants |
 | GET | `/drivers/{driver_id}/available-orders` | Peek waiting orders (doesn't remove them) |
 | POST | `/drivers/{driver_id}/accept-next` | Accept the next order (competing consumers) |
+| POST | `/drivers/{driver_id}/accept/{restaurant}/{order_id}` | Accept one specific order (409 if another driver was faster) |
 
 **Management API (port 8002)**: `/admin/*` endpoints need the `X-Admin-Pin` header
 
@@ -220,6 +224,9 @@ docker compose down
 | GET | `/admin/reports/summary` | Totals, acceptance rate, per restaurant, per driver, top items |
 | PUT | `/admin/drivers/{driver_id}` | Change a driver's restaurants |
 | PUT | `/admin/restaurants/{id}` | Change a restaurant's name, emoji and menu (the id = topic name stays) |
+| GET | `/admin/dead-letters` | Orders in the restaurants' dead-letter queues, with the reason (peek only) |
+| POST | `/admin/dead-letters/{restaurant}/{sequence_number}/resubmit` | Send a dead-lettered order back to the drivers |
+| POST | `/admin/dead-letters/{restaurant}/{sequence_number}/cancel` | Cancel it and notify the customer (Event Grid) |
 
 ## 🧪 Tests & CI
 
@@ -227,10 +234,10 @@ docker compose down
 
 | Service | Tests | What they prove |
 |---|---|---|
-| Order API | 17 | Orders go to the right topic with the right metadata; new restaurants work once their topic exists; unknown → 404; bad input → 422; Service Bus down → 503; notifications for an order, oldest first, from one partition |
-| Driver API | 14 | Peek doesn't remove messages; **first driver wins**; completed messages disappear; a Cosmos failure **abandons** the message back to other drivers; non-live topics are skipped; publishes OrderAccepted; Event Grid being down doesn't break accepting |
-| Management API | 26 | PIN protection; new restaurants are written to the Service Bus config with auto-forwarding and become active after restart; drivers; order statuses (waiting / accepted / expired); report figures; publishes RestaurantCreated |
-| Function | 10 | Archiving; **never overwrites** an accepted order; idempotent on redelivery; broken messages raise so Service Bus retries and dead-letters them; one reused Cosmos connection; Event Grid subscribers: notification written, other types ignored, redelivery stored once, audit log |
+| Order API | 19 | Orders go to the right topic with the right metadata; new restaurants work once their topic exists; unknown → 404; bad input → 422; Service Bus down → 503; notifications for an order, oldest first, from one partition |
+| Driver API | 17 | Peek doesn't remove messages; **first driver wins**; completed messages disappear; a Cosmos failure **abandons** the message back to other drivers; non-live topics are skipped; publishes OrderAccepted; Event Grid being down doesn't break accepting |
+| Management API | 30 | PIN protection; new restaurants are written to the Service Bus config with auto-forwarding and become active after restart; drivers; order statuses (waiting / accepted / expired); report figures; publishes RestaurantCreated |
+| Function | 11 | Archiving; **never overwrites** an accepted order; idempotent on redelivery; broken messages raise so Service Bus retries and dead-letters them; one reused Cosmos connection; Event Grid subscribers: notification written, other types ignored, redelivery stored once, audit log |
 
 
 **The CI pipeline** (`.github/workflows/ci.yml`), for each push:
