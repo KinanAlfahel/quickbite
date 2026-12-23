@@ -1,7 +1,7 @@
 # 🍔 QuickBite — Event-Driven Food Delivery Platform on Azure Services
 
 [![CI](https://github.com/KinanAlfahel/quickbite/actions/workflows/ci.yml/badge.svg)](https://github.com/KinanAlfahel/quickbite/actions/workflows/ci.yml)
-![Unit tests](https://img.shields.io/badge/unit%20tests-51-brightgreen)
+![Unit tests](https://img.shields.io/badge/unit%20tests-67-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.11-blue)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
@@ -80,6 +80,8 @@ The QuickBite app is the user interface for the whole system. It runs on a real 
 - **Restaurants:** add a restaurant (it becomes a new Service Bus topic), edit menus, see ✅ active / ⏳ waiting-for-restart status
 - **Orders:** filter by restaurant and status (`waiting`, `accepted`, `expired`), print a receipt, print or share the list as PDF
 - **Reports:** totals, acceptance rate, average time to accept, orders per restaurant, driver ranking, top items, plus print or share as PDF
+- **Drivers:** list, add, and edit a driver's restaurants
+- **Restaurants:** add (creates a new Service Bus topic), edit name, emoji and menu, see ✅ active / ⏳ waiting-for-restart status
 
 ## 📁 Project structure
 
@@ -174,6 +176,7 @@ docker compose down
 | GET | `/health` | Health check |
 | POST | `/orders` | Place an order and publish it to the restaurant's topic (404 if the restaurant isn't active) |
 | GET | `/orders/{order_id}/notifications` | Notifications for an order (written by the Event Grid subscriber) |
+| GET | `/customers/{customer_name}/orders` | A customer's own orders, newest first, with status (waiting / accepted / expired) and notifications |
 
 **Driver API (port 8001)**
 
@@ -196,15 +199,18 @@ docker compose down
 | GET / POST | `/admin/drivers` | List / add drivers |
 | GET | `/admin/orders` | Orders, filtered by `restaurant`, `status`, `driver_id` |
 | GET | `/admin/reports/summary` | Totals, acceptance rate, per restaurant, per driver, top items |
+| PUT | `/admin/drivers/{driver_id}` | Change a driver's restaurants |
+| PUT | `/admin/restaurants/{id}` | Change a restaurant's name, emoji and menu (the id = topic name stays) |
+
 ## 🧪 Tests & CI
 
-**51 unit tests** run on every push with **GitHub Actions**. They use fake Service Bus and Cosmos DB objects, so no Docker is needed.
+**67 unit tests** run on every push with **GitHub Actions**. They use fake Service Bus and Cosmos DB objects, so no Docker is needed.
 
 | Service | Tests | What they prove |
 |---|---|---|
-| Order API | 14 | Orders go to the right topic with the right metadata; new restaurants work once their topic exists; unknown → 404; bad input → 422; Service Bus down → 503; notifications for an order, oldest first, from one partition |
+| Order API | 17 | Orders go to the right topic with the right metadata; new restaurants work once their topic exists; unknown → 404; bad input → 422; Service Bus down → 503; notifications for an order, oldest first, from one partition |
 | Driver API | 14 | Peek doesn't remove messages; **first driver wins**; completed messages disappear; a Cosmos failure **abandons** the message back to other drivers; non-live topics are skipped; publishes OrderAccepted; Event Grid being down doesn't break accepting |
-| Management API | 21 | PIN protection; new restaurants are written to the Service Bus config with auto-forwarding and become active after restart; drivers; order statuses (waiting / accepted / expired); report figures; publishes RestaurantCreated |
+| Management API | 26 | PIN protection; new restaurants are written to the Service Bus config with auto-forwarding and become active after restart; drivers; order statuses (waiting / accepted / expired); report figures; publishes RestaurantCreated |
 | Function | 10 | Archiving; **never overwrites** an accepted order; idempotent on redelivery; broken messages raise so Service Bus retries and dead-letters them; one reused Cosmos connection; Event Grid subscribers: notification written, other types ignored, redelivery stored once, audit log |
 
 
