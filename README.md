@@ -5,7 +5,7 @@
 ![Python](https://img.shields.io/badge/python-3.11-blue)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
-This is my personal project. I built it to learn event-driven integration on Azure by making a whole system work from end to end, from the phone to the database.
+I built this personal project to show how event-driven integration on Azure works from end to end, from the phone to the database.
 
 QuickBite is a fictional food delivery company. Customers order food in a mobile app. Each order goes to its restaurant's queue, and the drivers for that restaurant see it. The first driver to accept the order gets it, and the customer gets a notification. Every order is also saved in a database, where managers follow it and see reports. When no driver takes an order within one hour, it moves to a dead-letter queue. A manager can then send it again, or cancel it and the customer is told.
 
