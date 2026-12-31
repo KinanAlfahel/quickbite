@@ -5,11 +5,11 @@
 ![Python](https://img.shields.io/badge/python-3.11-blue)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
-QuickBite is a food-delivery platform built to practise **Azure messaging and serverless patterns** end to end, with a **React Native mobile app** as its interface.
+This is my personal project. I built it to learn event-driven integration on Azure by making a whole system work from end to end, from the phone to the database.
 
-Customers place orders, every order is published to **Azure Service Bus**, an **Azure Function** archives it to **Cosmos DB**, drivers compete to accept it, and managers handle restaurants, drivers, orders and reports from a PIN-protected management screen.
+QuickBite is a fictional food delivery company. Customers order food in a mobile app. Each order goes to its restaurant's queue, and the drivers for that restaurant see it. The first driver to accept the order gets it, and the customer gets a notification. Every order is also saved in a database, where managers follow it and see reports. When no driver takes an order within one hour, it moves to a dead-letter queue. A manager can then send it again, or cancel it and the customer is told.
 
-Everything runs **locally at zero cost** using the official Azure emulators in Docker. The three APIs are packaged as container images, ready for **Azure Container Apps**.
+Every Azure service runs as an emulator in Docker on one computer, so the project costs nothing to run.
 
 ## 🏗️ Architecture
 
